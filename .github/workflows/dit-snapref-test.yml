@@ -1,0 +1,56 @@
+# SnapRef's later patches on the host, each before and after itself: dit/192 (two characters), dit/193 (strength and style).
+# The old code must fail, or the test is blind.
+name: dit-snapref-test
+# In this copy it starts by hand only: the triggers on a push, a pull request and a schedule are taken out.
+on:
+  workflow_call:  # dit-engine.yml, for every engine it builds
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  snapref:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { patch: 192-anima-snapref-duo, tests: 192-snapref-duo, second: join }
+          - { patch: 193-anima-snapref-strength-style, tests: 193-snapref-strength-style, second: mask }
+    steps:
+      - uses: actions/checkout@v4
+      - name: The engine's tree up to the patch before
+        run: |
+          set -euo pipefail
+          git clone -q --depth 1 --branch v3.0.0-alpha.4 https://github.com/xororz/local-dream.git /tmp/ld
+          cd /tmp/ld && git submodule update --init --recursive --depth 1 -- app/src/main/cpp/3rdparty/stable-diffusion.cpp
+          ln -s /tmp/ld/app/src/main/cpp/3rdparty/stable-diffusion.cpp /tmp/sd
+          grep -q "${{ matrix.patch }}" "$GITHUB_WORKSPACE/backend-patches/dit/series"
+          for p in $(grep -v '^#' "$GITHUB_WORKSPACE/backend-patches/dit/series"); do
+            case "$p" in
+              *${{ matrix.patch }}*) break ;;
+              *.ggml.patch) git -C /tmp/sd/ggml apply --whitespace=nowarn "$GITHUB_WORKSPACE/$p" ;;
+              *.sdcpp.patch) git -C /tmp/sd apply --whitespace=nowarn "$GITHUB_WORKSPACE/$p" ;;
+            esac
+          done
+      - name: ggml for the host
+        run: |
+          set -euo pipefail
+          # inside another project: the fork has no ggml.pc.in, which a build of ggml alone wants
+          mkdir /tmp/h && printf 'cmake_minimum_required(VERSION 3.14)\nproject(h C CXX)\nadd_subdirectory(/tmp/sd/ggml ggml)\n' > /tmp/h/CMakeLists.txt
+          cmake -S /tmp/h -B /tmp/g -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DGGML_BUILD_TESTS=OFF -DGGML_BUILD_EXAMPLES=OFF -DGGML_OPENMP=OFF \
+            -DCMAKE_CXX_FLAGS=-DGGML_MAX_NAME=160 -DCMAKE_C_FLAGS=-DGGML_MAX_NAME=160 > /dev/null
+          cmake --build /tmp/g -j "$(nproc)" --target ggml ggml-cpu ggml-base | tail -1
+      - name: Before the patch it must fail, with it it must pass
+        run: |
+          set -euo pipefail
+          T="$GITHUB_WORKSPACE/backend-patches/dit/tests/${{ matrix.tests }}"
+          C="g++ -std=c++17 -O1 -w -DGGML_MAX_NAME=160 -I/tmp/sd/src -I/tmp/sd/include -I/tmp/sd/ggml/include -I/tmp/sd/ggml/src -I/tmp/sd/thirdparty"
+          L="$(find /tmp/g -name libggml.a) $(find /tmp/g -name libggml-cpu.a) $(find /tmp/g -name libggml-base.a) -lpthread -ldl"
+          # the two files need little of the engine: what the test never calls may stay unresolved
+          names() { $C $2 "$T/names.cpp" /tmp/sd/src/name_conversion.cpp /tmp/sd/src/core/util.cpp $L -no-pie -Wl,--unresolved-symbols=ignore-all -o "$1"; }
+          names /tmp/old ""
+          if /tmp/old; then echo "the old code passed: the test is blind"; exit 1; fi
+          git -C /tmp/sd apply "$GITHUB_WORKSPACE/backend-patches/dit/${{ matrix.patch }}.sdcpp.patch"
+          names /tmp/new -DAFTER && /tmp/new
+          $C "$T/${{ matrix.second }}.cpp" $L -o /tmp/second && /tmp/second

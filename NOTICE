@@ -1,0 +1,1178 @@
+Nightmare Mobile
+Copyright (c) 2026 Abraham Paul Jaison
+
+This work is licensed under the Creative Commons Attribution-NonCommercial 4.0
+International License. See LICENSE for the full text, or visit
+https://creativecommons.org/licenses/by-nc/4.0/
+
+The licence is inherited, not chosen. This project derives from work released
+under CC BY-NC 4.0 and continues under the same terms. No additional
+restrictions are imposed by this project.
+
+
+THIS COPY IS MODIFIED
+---------------------
+
+This is not a release of Nightmare Mobile and not made by its author. It is
+an adapted copy of https://github.com/AbrahamPaulJ/nightmare-mobile at commit
+29c37713cacf8cd368628ee5ea6117244d4091f9 (v1.6.487), under the same licence.
+Changes made since 2026-12-26:
+
+    - The tools of the in-app chat can be called over the Local API
+      (GET /tools, POST /tools/<name>, GET /loras, GET /sdapi/v1/loras), on a
+      canvas of the API's own. A delete, a replaced flow or a big download is
+      asked about in a notification on the phone.
+    - GET /models says which models take LoRAs; the A1111 answer says which
+      LoRAs were skipped.
+    - A render can be started without waiting for it ("wait"), followed while it
+      runs and found after it ends (GET /runs, /runs/<id>, /runs/last, the tool
+      run_status). A 409 names the run that is busy; an event stream has a line
+      every ten seconds; /sdapi/v1/progress has the step and the run.
+    - More LoRAs on a DiT model than the NPU's fast path takes are joined into
+      fewer files in the app's cache before the render.
+    - ComfyUI's HTTP and WebSocket API (POST /prompt, /ws, /history, /view,
+      /upload/image, /object_info and the rest, under /comfy): a workflow in
+      ComfyUI's API format is translated to renders of this app's engine.
+      Written for this app; it holds no code of ComfyUI. Ten example workflows
+      of Comfy-Org/workflow_templates (MIT License, Copyright (c) 2023-present
+      Comfy Org) are among the tests, in app/src/test/resources/comfy-templates.
+    - A text encoder or VAE file of its own can take the place of a model's.
+    - After tests on a phone: the ComfyUI calls look for the installed models
+      at most every two seconds; an event stream and the WebSocket tell of each
+      step once; the LoRA tools name an argument that was left out; a run that
+      ended with the app says why Android closed it; Anima is loaded one part
+      at a time while too little memory is free to hold it whole; a ComfyUI
+      workflow that waits goes before the next call of the API.
+    - Anima encodes an input picture in 512 px pieces instead of 1024 px ones
+      (2026-12-27), so that a second pass at a larger size fits in memory.
+    - ComfyUI's nodes are on the app's canvas too (Load Checkpoint, Load
+      Diffusion Model, Load CLIP, Load VAE, KSampler and the rest), in a tab of
+      their own. Written for this app as well.
+    - The recommended flows are built of ComfyUI's nodes (2026-12-27): text
+      and image to image, LoRA, inpainting, ControlNet, upscaling, editing,
+      background removal, video (Wan 2.2, MiniMax H3) and songs (ACE-Step).
+      The original's flows for the same are kept for the API and for drafts,
+      no longer on the Flows page. The chat builds ComfyUI workflows too.
+    - The Flows page opens workflow files and pictures saved by ComfyUI. The
+      reader was written for this app from what such files hold; it has none
+      of ComfyUI's code.
+    - The app is named "Dayhare" since 2026-12-27 ("Nightmare API" before),
+      has an application id of its own (io.github.oldthiefofwf_sys.dayhare
+      since 2026-12-28) and listens on port 8821, so that it can be installed
+      beside the original.
+    - Dayhare has an icon, colours and a layout of its own: four pages
+      (Create, Nodes, Results, Models) under a bar in place of the sidebar
+      and the three views. The original's icon and logo are not in it.
+    - The icon's picture (tools/icon/dayhare_girl.png) was made on a phone with
+      this app and the model "MiaoMiao Harem", version Anime Coloring 2.0, by
+      MIAOKA (https://civitai.com/models/934764). The model is not included.
+    - Create is a text-to-image page with the fields of A1111's WebUI, Hires.
+      fix among them; what it draws is a flow of the ComfyUI nodes above.
+      Written for this app; it holds no code of the WebUI.
+    - The Nodes page opens on ComfyUI's default workflow, with the model, CLIP
+      and VAE from loaders of their own. Its nodes show their settings at any
+      zoom, and have Chinese names on a Chinese phone. The original's own nodes
+      and flows are all still there; its one-step view ("Nodes") is not: Create
+      takes its place.
+    - The Nodes page's bar is one row, with Chat as a button in it; the row with
+      the view and the current model is gone (2026-12-28). Models has a LoRAs
+      tab: search online, import a file, and the ones on the phone; Settings
+      no longer lists them.
+    - While a DiT model draws, the picture is shown coming out of noise. The
+      engine sends its estimate of the finished picture at every step, as
+      before; the noise over it is put there by the app.
+    - On a 16 GB phone Krea 2's VAE takes a picture of up to 1536x1536 whole
+      in image to image and second passes, instead of in tiles (2026-12-28).
+    - Prepared for publishing (2026-12-28): a README of its own, the GitHub
+      workflows started by hand only, the original's funding links and issue
+      form left out, a signing key of its own. The licence texts of what is in
+      the APK are in licenses/THIRD_PARTY.txt and in the app, under About.
+
+
+ATTRIBUTION
+-----------
+
+Stable Diffusion on the Qualcomm Hexagon NPU
+    xororz/local-dream
+    https://github.com/xororz/local-dream
+    Licensed CC BY-NC 4.0
+
+    The C++ inference server in this project is a fork of local-dream's.
+    The QNN pipelines, the model conversion process, the per chipset build
+    tiers and the device capability gating are all that project's work.
+    The Stable Diffusion checkpoint archives and the upscaler weights this
+    app downloads are published by the same author.
+
+    Modifications made here: the pipeline was decomposed into individually
+    addressable ops (encode_text, sample, vae_encode, vae_decode,
+    latent_blend) exposed over HTTP, with conditionings and latents held
+    server side behind handles.
+
+    The adapted source is published in backend/ under the same licence
+    (CC BY-NC 4.0). It was forked on 2026-09-07 from local-dream's
+    app/src/main/cpp at v2.8.1 plus uncommitted local work; src/DitEngine.h
+    and src/PipelineDit.hpp were later taken from v3.0.0-alpha.2 to alpha.4,
+    and src/PipelineSdxlMnn.hpp from alpha.2. backend-patches/ records most
+    of the changes as individual patches. Further modifications include
+    npuforge's SDXL and SD 1.5 template contracts (LoRA, ControlNet,
+    IP-Adapter and inpaint as graph inputs), video and audio endpoints for
+    the DiT engine, extra samplers and schedules, request validation and a
+    per-launch token, and a Unix socket listener. backend/SampleApp.patch
+    is local-dream's patch to Qualcomm's QNN SampleApp sources, adapted to
+    QAIRT 2.49; it is applied at build time to sources fetched from the
+    QAIRT SDK, which are not included here.
+
+LocalDream
+    https://github.com/AbrahamPaulJ/dreamui
+    A consumer application built on the same backend.
+
+    The mask editor's brush behaviour, its compositing rules, and the batch
+    result strip are ported from it rather than reimplemented.
+
+
+THIRD PARTY COMPONENTS
+----------------------
+
+Qualcomm AI Runtime (QAIRT / QNN)
+    Qualcomm Technologies, Inc.
+    Runtime libraries used to execute models on the Hexagon NPU. Distributed
+    under Qualcomm's own licence terms, which are separate from and not
+    superseded by this project's licence. Not included in this repository.
+    Not in the APK either: the app downloads QAIRT 2.51's runtime libraries for
+    the phone's own NPU, unchanged, from
+    https://huggingface.co/AbrahamPJ/nightmare-qnn-251.
+    The backend and libnmqnn.so are compiled against QAIRT 2.49.0.260730's
+    QNN headers and QNN SampleApp sources (Qualcomm, "Confidential and
+    Proprietary" in their headers, under the SDK's licence). Those files
+    are fetched from Qualcomm's download server at build time
+    (backend/fetch_qairt.py) and never committed; the compiled SampleApp
+    code is linked into libstable_diffusion_core.so. The SDK's licence ("AI
+    Stack License") lets it be passed on in object code as a part of an
+    application, not by itself.
+
+C++ backend dependencies (linked into libstable_diffusion_core.so)
+    Fetched at build time at the commits pinned in backend/deps.lock; not
+    included in this repository.
+    cpp-httplib, yhirose, https://github.com/yhirose/cpp-httplib, MIT.
+    JSON for Modern C++, Niels Lohmann, https://github.com/nlohmann/json, MIT.
+    stb, Sean Barrett, https://github.com/nothings/stb, MIT or public domain.
+    xtensor, xtl, xsimd, xtensor-blas, Johan Mabille, Sylvain Corlay,
+        Wolf Vollprecht and QuantStack, https://github.com/xtensor-stack,
+        BSD-3-Clause.
+    Zstandard, Meta Platforms, https://github.com/facebook/zstd,
+        BSD-3-Clause (dual licensed with GPL-2.0; used under BSD).
+    tokenizers-cpp, MLC AI, xororz's fork,
+        https://github.com/xororz/tokenizers-cpp, Apache 2.0, with a two
+        line patch for newer Rust compilers (backend/patches/). It builds
+        Hugging Face tokenizers 0.21.1 (Apache 2.0) and the crates in its
+        Cargo.lock (MIT or Apache 2.0), msgpack-c (Boost Software License
+        1.0) and sentencepiece (Google, Apache 2.0).
+    MNN, below.
+
+QuickJS-ng v0.16.2
+    Copyright (c) 2017-2026 Fabrice Bellard, Copyright (c) 2017-2024 Charlie Gordon,
+    Copyright (c) 2023-2026 Ben Noordhuis, Copyright (c) 2023-2026 Saúl Ibarra Corretgé
+    https://github.com/quickjs-ng/quickjs (from Bellard's QuickJS,
+    https://bellard.org/quickjs/)
+    MIT licensed. Used as the sandbox for plugin nodes. Fetched at build
+    time rather than vendored.
+
+MNN
+    Alibaba
+    https://github.com/alibaba/MNN
+    Apache 2.0. Used for CPU and GPU model execution paths. Built from
+    source (3.2.1, commit 3db3cc9) into the backend; fetched at build time.
+
+AndroidX, Jetpack Compose and Material 3; Kotlin and kotlinx.coroutines
+    The Android Open Source Project; JetBrains s.r.o. and Kotlin contributors
+    https://github.com/androidx/androidx
+    https://github.com/JetBrains/kotlin
+    https://github.com/Kotlin/kotlinx.coroutines
+    Apache 2.0. Libraries the app is built with, inside the APK.
+
+ONNX Runtime
+    Copyright (c) Microsoft Corporation
+    https://github.com/microsoft/onnxruntime
+    MIT licensed. The com.microsoft.onnxruntime:onnxruntime-android library,
+    shipped inside the APK; runs the CPU picture helpers (segmenter, parser,
+    pose, depth, IP-Adapter, the describe and tag models).
+
+Real-ESRGAN x4plus anime 6B (the Anime upscaler), 4x UltraSharpV2 Lite (the
+Realistic upscaler)
+    Xintao Wang, BSD-3-Clause; Kim2091, CC BY-NC-SA 4.0 (non-commercial).
+    Upscaler weights, converted and published by xororz.
+    Downloaded by the app at the user's request; not included here.
+
+4x-Remacri (foolhardy), 4x-UltraSharp (Kim2091)
+    https://openmodeldb.info/models/4x-Remacri
+    https://openmodeldb.info/models/4x-UltraSharp
+    ESRGAN upscaler weights, CC BY-NC-SA 4.0
+    (https://creativecommons.org/licenses/by-nc-sa/4.0/). Re-hosted unchanged,
+    with credit, at https://huggingface.co/AbrahamPJ/nightmare-upscalers.
+    Downloaded by the app at the user's request; not included here.
+
+Neodragon
+    Qualcomm AI Research
+    https://huggingface.co/Qualcomm-AI-Research/Neodragon
+    BSD-3-Clause-Clear, with additional terms on the model card (the repo is
+    tagged both "bsd-3-clause-clear" and "other" -- read it before
+    redistributing the weights). The text to video model. The pipeline this app
+    implements -- the pyramidal schedule, the autoregressive MMDiT loop and
+    the streaming VAE decode -- follows their work; the NPU conversions it
+    runs were made from their weights. Downloaded by the app at the user's
+    request; not included here.
+
+SSD-1B
+    Segmind
+    https://huggingface.co/segmind/SSD-1B
+    Apache 2.0. Generates the first frame a video is animated from.
+
+CLIP, DistilT5
+    Text encoders used by the video path, converted for the NPU.
+    Downloaded by the app at the user's request; not included here.
+
+T5 tokenizer (google-t5/t5-base tokenizer.json)
+    Google
+    https://huggingface.co/google-t5/t5-base
+    Apache 2.0. Its vocabulary counts Anima prompt tokens against 512.
+    Downloaded by the app once an Anima DiT model is installed; not included here.
+
+MOSS Layout Prompt (Comfyui-Moss-LayoutPrompt)
+    LinXce
+    https://github.com/LinXce/Comfyui-Moss-LayoutPrompt
+    Apache 2.0. Its layout compiler (layout.py) is ported to Kotlin in MossLayout.kt, and its
+    editor is the model for the MOSS sampler's Layout tab. First ported to this app by
+    LoverCat114514 (github.com/LoverCat114514/Nightmare).
+
+DiT engine (libdit_engine.so and its Hexagon skels)
+    xororz/local-dream's engine wrapper (v3.0.0-alpha.3) around stable-diffusion.cpp
+    with ggml's Hexagon backend, plus this project's LoRA patch
+    (backend-patches/dit/), built by this repository's CI and downloaded by the
+    app; the skels ship in the APK. The 8 Gen 1 (v69) and 8 Elite Gen 6 (v85) skels
+    are built by this project from the same sources (backend-patches/dit/033, 034;
+    v85 with Hexagon SDK 6.7, as local-dream v3.0.0-alpha.6 does). Runs FLUX.2 Klein 4B and 9B, Z-Image Turbo,
+    Qwen Image 2.1, Krea 2 Turbo, Iris 3B Turbo, Anima, MOSS-Image, Ideogram 4 and Fibo 2.0 on the NPU. Not included in this repository.
+
+DiT engine, GPU variant (OpenCL on Adreno)
+    The engine above built with ggml's OpenCL backend and its Adreno kernels (Qualcomm,
+    happyyzy), plus: Fancy AI's OpenCL patches for older drivers and Mali GPUs
+    (Mr.J, Apache 2.0; backend-patches/dit/067), happyyzy's
+    QKV preprocessing (llama.cpp pull request 28446, MIT; backend-patches/dit/081), and
+    this project's dispatch splitting that keeps the screen responsive (dit/080).
+    Both engines also carry Fancy AI's Real-ESRGAN x2/x1 support (pixel-unshuffled input,
+    Apache 2.0; backend-patches/dit/087) for upscalers people import.
+    Downloaded by the app on the GPU route only. Not included in this repository.
+
+HexAnima (the 8 Gen 1 NPU route for Anima, MOSS-Image and Wan 2.2 Turbo)
+    ayanoby; Anima LoRA folding by GrimmDev-Glitch (pull request #2)
+    https://github.com/ayanoby/hexanima (commit 12b51a784b78b97aae9239828a496ba5b4a2e1fa)
+    MIT licensed: Copyright (c) 2026 ayanoby. Its Hexagon kernels (its FLUX.3 kernels also
+    under this project's own Wan 2.2 runner), runners (animad, megarun, mossrun, vaerun,
+    vaetile), converters (animaconv, lorafold) are built from source by this repository's
+    CI with our patches (backend-patches/hexanima/, MIT), together with this project's own
+    wanrun, wanconv and mossconv, and downloaded only by Snapdragon 8 Gen 1 / 8+ Gen 1
+    phones; the MIT licence text travels in that download
+    (LICENSE-hexanima). TAEHV's taew2_1 decoder (madebyollin, MIT) is downloaded with it.
+    Those are not included in this repository or the APK.
+    Two small parts are in the app itself, for MOSS-Image on that route: the filter that removes
+    a 4-pixel grid (HexMoss.kt, a port of DeGrid.java, commit 11bf83c0) and the step preview
+    (HexMoss.kt, a port of Preview.java, with its colour map preview_moss.map). For these:
+    Permission is hereby granted, free of charge, to any person obtaining a copy of this
+    software and associated documentation files (the "Software"), to deal in the Software
+    without restriction, including without limitation the rights to use, copy, modify, merge,
+    publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons
+    to whom the Software is furnished to do so, subject to the following conditions: The above
+    copyright notice and this permission notice shall be included in all copies or substantial
+    portions of the Software. THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+    EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
+    FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT
+    HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF
+    CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE
+    USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+stable-diffusion.cpp
+    Copyright (c) 2023 leejet; with Hexagon optimisation by happyyzy
+    https://github.com/happyyzy/stable-diffusion.cpp
+    MIT licensed. Inside the DiT engine.
+
+ggml
+    ggml authors
+    https://github.com/ggml-org/ggml
+    Copyright (c) 2023-2026 The ggml authors
+    MIT licensed. Inside the DiT engine. Its INT8 attention and INT8 convolution for
+    the Hexagon NPU (backend-patches/dit/175 and 178) use the tile layouts of
+    llama.cpp's W8A8 kernels and one function copied from its
+    hmx-fa-w8a8-kernels.h (commit fb8774a79).
+
+acestep.cpp
+    Copyright (c) 2023-2026 The acestep.cpp authors
+    https://github.com/ServeurpersoCom/acestep.cpp
+    MIT licensed. The Music engine (ace-synth, ace-lm), built with ggml's Hexagon
+    backend and this project's patches (thread count, per-part device, NPU sine,
+    MLP scale), bundled in the APK.
+    Its MP3 encoder (mp3enc, MIT) is also compiled into the app, unchanged, for the
+    music models whose engine writes WAV only.
+
+yue2.cpp
+    Copyright (c) 2023-2026 The yue2.cpp authors
+    https://github.com/ServeurpersoCom/yue2.cpp
+    MIT licensed. YuE2's engine (yue-synth) and its transcriber for covers
+    (yue-transcribe), built the same way with this project's patches (thread
+    count, live preview), bundled in the APK.
+
+audio.cpp
+    Copyright 2026 ShugoAI LLC
+    https://github.com/0xShug0/audio.cpp
+    Apache License 2.0. ACE-Music V1 Flash's engine (the ace_music family's CLI),
+    built with ggml's Hexagon backend and this project's patches (each module on its
+    own device with a capped CPU fallback; NPU kernels and layouts for the language
+    model, the DiT and the sound decoder), bundled in the APK. The patches are in the flash-ci branch.
+
+LLVM OpenMP runtime (libflash_omp.so)
+    The LLVM Project, https://github.com/llvm/llvm-project (openmp/)
+    Apache License 2.0 with LLVM Exceptions. The Android NDK's libomp.so, unchanged,
+    bundled in the APK for ACE-Music V1 Flash's engine.
+
+ACE-Music V1 Flash
+    ACE Music v1 Flash is licensed under the ACE Music v1 Flash Community License
+    Agreement, Copyright © 2026 TimeDomain, Inc. All Rights Reserved.
+    https://acemusic.ai
+    https://huggingface.co/ACE-Music/ACE-Music-V1-Flash
+    audio.cpp's GGUF (https://huggingface.co/audio-cpp/ACE-Music-V1-Flash-GGUF), based
+    on ACE Music v1 Flash by TimeDomain, Inc. Downloaded at the user's request; not
+    included here. Its language model derives from Qwen3.5-2B-Base (Apache 2.0).
+
+ACE-Step 1.5
+    Copyright (c) 2026 ACEStep (ACE Studio, StepFun)
+    https://github.com/ace-step/ACE-Step-1.5
+    MIT licensed; GGUFs by Serveurperso. Downloaded at the user's request; not included here.
+
+YuE2 3B
+    M-A-P
+    https://huggingface.co/m-a-p/YuE2-3B
+    Weights CC BY-NC 4.0; GGUFs by Serveurperso. Downloaded at the user's request; not included here.
+
+SheetSage2 and MERT-v2-FullSong (YuE2 covers)
+    M-A-P
+    https://huggingface.co/m-a-p/SheetSage2, https://huggingface.co/m-a-p/MERT-v2-FullSong
+    Weights CC BY-NC 4.0; GGUFs by Serveurperso. Downloaded at the user's request; not included here.
+
+Mr.J's phone builds (the Mr.J tab)
+    Mr.J, the author of Fancy AI (Apache 2.0)
+    https://huggingface.co/Mr-J-369
+    Checkpoints converted for phone NPUs (DiT Q4_0 GGUF, SD 1.5 and SDXL QNN, upscalers),
+    each under its base model's licence. Downloaded from his Hugging Face at the user's
+    request; not included here.
+
+FLUX.2 [klein] 4B
+    Black Forest Labs; GGUF by leejet (Snapdragon 8 Gen 3)
+    https://huggingface.co/black-forest-labs/FLUX.2-klein-4b-fp8
+    https://huggingface.co/leejet/FLUX.2-klein-4B-GGUF
+    Apache 2.0. Downloaded by the app at the user's request; not included here.
+
+Z-Image Turbo
+    Tongyi-MAI; fp8 weights by Kijai; GGUF by leejet (Snapdragon 8 Gen 3)
+    https://huggingface.co/Kijai/Z-Image_comfy_fp8_scaled
+    https://huggingface.co/leejet/Z-Image-Turbo-GGUF
+    Apache 2.0. Downloaded by the app at the user's request; not included here.
+
+Anima Turbo 1.1 and 1.2b, Anima 2.9B (preview)
+    CircleStone Labs, built on NVIDIA Cosmos; Anima 2.9B by Gazingstars123, a depth
+    expansion of Anima
+    https://huggingface.co/circlestone-labs/Anima
+    https://huggingface.co/Gazingstars123/Anima-2.9B
+    CircleStone Labs Non-Commercial License and the NVIDIA Open Model License.
+    Text encoder: Qwen3-0.6B-Base (Qwen team, Apache 2.0),
+    https://huggingface.co/Qwen/Qwen3-0.6B-Base, as mradermacher's Q8_0 GGUF,
+    https://huggingface.co/mradermacher/Qwen3-0.6B-Base-GGUF, with Qwen's tokenizer.
+    VAE: the Qwen-Image VAE (Qwen team, Apache 2.0, https://huggingface.co/Qwen/Qwen-Image),
+    from the Anima repository.
+    Downloaded by the app at the user's request and converted to Q8_0 on the phone;
+    not included here.
+
+FLUX.1 dev
+    Black Forest Labs; GGUF by city96; T5 GGUF by city96; CLIP-L by comfyanonymous
+    https://huggingface.co/city96/FLUX.1-dev-gguf
+    https://huggingface.co/city96/t5-v1_1-xxl-encoder-gguf
+    https://huggingface.co/comfyanonymous/flux_text_encoders
+    FLUX.1 [dev] Non-Commercial License. Downloaded by the app at the user's request; not
+    included here.
+
+FLUX.1 Krea dev
+    Black Forest Labs, with Krea; GGUF by QuantStack
+    https://huggingface.co/black-forest-labs/FLUX.1-Krea-dev
+    https://huggingface.co/QuantStack/FLUX.1-Krea-dev-GGUF
+    FLUX.1 [dev] Non-Commercial License. Downloaded by the app at the user's request; not
+    included here.
+
+FLUX.1 Fill dev
+    Black Forest Labs; GGUF by YarvixPA
+    https://huggingface.co/black-forest-labs/FLUX.1-Fill-dev
+    https://huggingface.co/YarvixPA/FLUX.1-Fill-dev-GGUF
+    FLUX.1 [dev] Non-Commercial License. Downloaded by the app at the user's request; not
+    included here.
+
+NitroFusion 2
+    ChenDY; a 1-2 step model built on Z-Image Turbo
+    https://huggingface.co/ChenDY/NitroFusion2
+    Apache 2.0. Downloaded by the app at the user's request; not included here.
+
+Qwen3-4B text encoder, DiT VAEs
+    Converted for stable-diffusion.cpp by zhiyuanasad
+    https://huggingface.co/zhiyuanasad/flux2_klein_adreno
+    https://huggingface.co/zhiyuanasad/z_image_turbo_adreno
+    Qwen3-4B: Qwen team, https://huggingface.co/Qwen/Qwen3-4B, Apache 2.0.
+    Downloaded by the app at the user's request; not included here.
+
+Qwen Image 2.1
+    Qwen team (Hangzhou Tongyi Laboratory); GGUF by leejet (phones under 16 GB); FP8 by
+    unsloth (16 GB and up); VAE repackaged by Comfy-Org
+    https://huggingface.co/Qwen/Qwen-Image-2.1
+    https://huggingface.co/leejet/Qwen-Image-2.1-GGUF
+    https://huggingface.co/unsloth/Qwen-Image-2.1-FP8
+    https://huggingface.co/Comfy-Org/Qwen-Image-2.1
+    Qwen Research License. Downloaded by the app at the user's request; not
+    included here.
+
+Qwen Image 2.1 Turbo
+    Qwen team (Hangzhou Tongyi Laboratory); GGUF by molbal; its text encoder, vision
+    tower and VAE are Qwen Image 2.1's (above)
+    https://huggingface.co/Qwen/Qwen-Image-2.1-Turbo
+    https://huggingface.co/molbal/Qwen-Image-2.1-Turbo-GGUF
+    Qwen Research License. Copyright (c) 2026 Hangzhou Tongyi Laboratory Technology
+    Co., Ltd. All Rights Reserved. Built with Qwen. Downloaded by the app at the
+    user's request; not included here.
+
+Qwen3-VL-8B-Instruct (Qwen Image 2.1's text encoder and vision tower)
+    Qwen team; GGUF by bartowski
+    https://huggingface.co/Qwen/Qwen3-VL-8B-Instruct
+    https://huggingface.co/bartowski/Qwen_Qwen3-VL-8B-Instruct-GGUF
+    Apache 2.0. Downloaded by the app at the user's request; not included here.
+
+FLUX.2 [klein] 9B
+    Black Forest Labs; GGUF by leejet
+    https://huggingface.co/black-forest-labs/FLUX.2-klein-9B
+    https://huggingface.co/leejet/FLUX.2-klein-9B-GGUF
+    FLUX Non-Commercial License. Downloaded by the app at the user's request;
+    not included here.
+
+Qwen3-8B (FLUX.2 [klein] 9B's text encoder)
+    Qwen team; GGUF by bartowski
+    https://huggingface.co/Qwen/Qwen3-8B
+    https://huggingface.co/bartowski/Qwen_Qwen3-8B-GGUF
+    Apache 2.0. Downloaded by the app at the user's request; not included here.
+
+Krea 2 Turbo
+    Krea; MXFP4 GGUF by gguf-org
+    https://huggingface.co/krea/Krea-2-Turbo
+    https://huggingface.co/gguf-org/krea-2-gguf
+    Krea 2 is licensed under the Krea 2 Community License Agreement. For more
+    information, visit https://krea.ai/krea-2-licensing.
+    Downloaded by the app at the user's request, unmodified; not included here.
+
+Iris 3B Turbo
+    speridlabs
+    https://huggingface.co/speridlabs/iris-3b
+    Apache License 2.0. Downloaded by the app at the user's request and
+    converted to GGUF on the phone (Q8_0, the MLP hidden size zero-padded);
+    not included here. Its text encoder is Qwen3-VL-4B-Instruct (Apache 2.0),
+    as for Krea 2 Turbo.
+
+FLUX.3 Image Klein
+    Black Forest Labs; GGUF by leejet
+    https://huggingface.co/black-forest-labs/flux-3-image-klein
+    https://huggingface.co/leejet/flux-3-image-klein-GGUF
+    FLUX Kommunity License v1.0. Downloaded by the app at the user's request,
+    unmodified; not included here. Its text encoder is Qwen3-VL-4B-Instruct
+    (Apache 2.0), as for Krea 2 Turbo; its VAE is the FLUX.2 VAE.
+
+Fibo 2.0 Edit Turbo
+    Bria AI; GGUF by realrebelai, requantized by this project
+    https://huggingface.co/briaai/Fibo-2.0-edit-turbo
+    https://huggingface.co/realrebelai/Fibo-2.0_GGUFs
+    https://huggingface.co/AbrahamPJ/fibo2-edit-turbo-q4_0-gguf
+    Non-commercial use only (CC BY-NC 4.0 and Bria's terms). Modified: realrebelai's BF16
+    cross-attention, perceiver and noise refiner weights quantized to Q4_0. Downloaded by
+    the app at the user's request; not included here. Its text encoder and vision tower are
+    Qwen3-VL-4B-Instruct (Apache 2.0); its VAE is the FLUX.2 VAE.
+
+Fibo 2.0 Dev
+    Bria AI; GGUF by realrebelai, requantized by this project
+    https://huggingface.co/briaai/Fibo-2.0-dev
+    https://huggingface.co/realrebelai/Fibo-2.0_GGUFs
+    https://huggingface.co/AbrahamPJ/fibo2-dev-q4_0-gguf
+    Non-commercial use only (CC BY-NC 4.0 and Bria's terms). Modified: realrebelai's BF16
+    cross-attention, perceiver and noise refiner weights quantized to Q4_0. Downloaded by
+    the app at the user's request; not included here. Text encoder and VAE as for Edit Turbo.
+
+RMBG 3.0
+    Bria AI; GGUF by this project
+    https://huggingface.co/briaai/RMBG-3.0
+    https://huggingface.co/briaai/RMBG-3.0-Comfy
+    https://huggingface.co/AbrahamPJ/rmbg-3.0-q4_0-gguf
+    Non-commercial use only (CC BY-NC 4.0). Modified: Bria's BF16 weights stored in the
+    types of our Fibo 2.0 Edit Turbo GGUF (Q4_0 for the large matrices). Downloaded by the
+    app at the user's request; not included here. Text encoder, vision tower and VAE as for
+    Fibo 2.0 Edit Turbo.
+
+MiniMax H3 (FastH3 4-step Preview v1 Dense)
+    MiniMax; distilled by FastVideo; GGUF by Gestura, requantized by this project
+    https://huggingface.co/MiniMaxAI/MiniMax-H3
+    https://huggingface.co/FastVideo/FastVideo-FastH3-4-step-Preview-v1-Dense-DataFree
+    https://huggingface.co/ZawShiShawn/Gestura-FastH3-GGUF
+    https://huggingface.co/AbrahamPJ/fasth3-dense-v1-q4_0-gguf
+    MiniMax H3 is licensed under the MiniMax H3 Community License Agreement, Copyright (c)
+    2026 MiniMax. All Rights Reserved. Powered by MiniMax H3. The licence covers only its
+    Applicable Territory: it excludes the European Union, the United Kingdom, the Republic of
+    Korea and the United States of America. Content made with it and shared publicly must be
+    disclosed as machine-generated, and its outputs may not be used to improve other AI
+    models. The app shows these terms and asks the user to accept them before the download.
+    Modified: Gestura's Q4_K_M GGUF requantized to Q4_0. Its video VAE is Gestura's Q8_0
+    GGUF (https://huggingface.co/ZawShiShawn/Gestura-MiniMax-H3-VAE-GGUF) and its audio VAE
+    Comfy-Org's (https://huggingface.co/Comfy-Org/MiniMax-H3), both under the same licence.
+    Its text encoder is Qwen3-VL-4B-Instruct (Apache 2.0) through NicoLab28's ClipProj
+    projection (https://huggingface.co/NicoLab28/ClipProj-MiniMax-H3, MIT). Downloaded by
+    the app at the user's request; not included here.
+
+MiniMax H3 Reference (Ref2VA)
+    MiniMax; pruned GGUF by Abiray, requantized by this project
+    https://huggingface.co/Abiray/MiniMax-H3-Pruned-GGUF
+    https://huggingface.co/AbrahamPJ/minimax-h3-ref2va-pruned-q4_0-gguf
+    Under the MiniMax H3 Community License above (the same terms and territory). Modified:
+    Abiray's Q4_K_M requantized to Q4_0, and the shapes of tensors stored flattened in its
+    ComfyUI-GGUF header restored. Run at 4 steps with Comfy-Org's ref2v turbo LoRA
+    (https://huggingface.co/Comfy-Org/MiniMax-H3, the same licence); the picture is read by
+    Qwen3-VL-4B-Instruct's vision tower (Apache 2.0) as bartowski's GGUF
+    (https://huggingface.co/bartowski/Qwen_Qwen3-VL-4B-Instruct-GGUF). Everything else is
+    MiniMax H3's. Downloaded by the app at the user's request; not included here.
+
+MiniMax H3 Image (MiniMax-H3-Image)
+    MiniMax; ComfyUI repackage by Comfy-Org, quantized by this project
+    https://huggingface.co/MiniMaxAI/MiniMax-H3-Image
+    https://huggingface.co/Comfy-Org/MiniMax-H3-Image
+    https://huggingface.co/AbrahamPJ/minimax-h3-image-q4_0-gguf
+    MiniMax-H3-Image is licensed under the MiniMax-H3-Image Community License Agreement,
+    Copyright (c) 2026 MiniMax. All Rights Reserved. Powered by MiniMax-H3-Image. The same
+    territory and terms as MiniMax H3 above; the app shows them and asks the user to accept
+    them before the download. Modified: Comfy-Org's pruned bf16 checkpoint quantized to Q4_0
+    (its large linear layers; the rest kept as F32). Its image VAE is Comfy-Org's, under the
+    same licence. Its text encoder is MiniMax H3's route above: Qwen3-VL-4B-Instruct (Apache
+    2.0) through NicoLab28's ClipProj (MIT). Run by a port of stable-diffusion.cpp's
+    MiniMax-H3-Image support (MIT). Downloaded by the app at the user's request; not
+    included here.
+
+MOSS-Image (SFT and Base)
+    OpenMOSS team; GGUF by realrebelai, requantised to Q4_0 by this project
+    https://huggingface.co/OpenMOSS-Team/MOSS-Image-SFT
+    https://huggingface.co/OpenMOSS-Team/MOSS-Image-Base
+    https://huggingface.co/realrebelai/MOSS-Image_GGUFs
+    https://huggingface.co/AbrahamPJ/nightmare-moss-image
+    Apache 2.0. Downloaded by the app at the user's request; not included here.
+    Its VAE is the FLUX.2 VAE.
+
+MOSS-Image SFT 4-step LoRA
+    akhaliq
+    https://huggingface.co/akhaliq/MOSS-Image-SFT-4-steps
+    Apache 2.0. Downloaded by the app at the user's request and applied at
+    run time, unmodified; not included here. Also merged by this project into
+    a Q4_0 GGUF of MOSS-Image SFT (MOSS-Image SFT Fast), hosted at
+    https://huggingface.co/AbrahamPJ/nightmare-moss-image
+
+MOSS-Image 8-step DMD LoRAs (SFT and Base)
+    lodestones
+    https://huggingface.co/lodestones/MOSS-Image-SFT-8-steps-dmd
+    https://huggingface.co/lodestones/MOSS-Image-Base-8-steps-dmd
+    Apache 2.0. Downloaded by the app at the user's request and applied at
+    run time, unmodified; not included here.
+
+MOSS-Image Turbo (Q4_0 GGUF, the SFT 8-step DMD LoRA merged in)
+    molbal, "MOSS Image Turbo GGUF (8 step)"
+    https://civitai.com/models/3009877
+    https://huggingface.co/AbrahamPJ/nightmare-moss-image (re-hosted unmodified,
+    as its CivitAI permissions allow). Built from MOSS-Image SFT and lodestones'
+    LoRA, both Apache 2.0. Downloaded by the app at the user's request; not
+    included here.
+
+Ideogram 4
+    Ideogram, Inc.; GGUF by leejet
+    https://huggingface.co/ideogram-ai/ideogram-4-fp8
+    https://huggingface.co/leejet/ideogram-4-GGUF
+    Ideogram 4 is provided under and subject to the Ideogram Non-Commercial Model
+    Agreement available at
+    https://github.com/ideogram-oss/ideogram-4/model_licenses/LICENSE-IDEOGRAM-4-NON-COMMERCIAL.
+    All rights reserved. Copyright © Ideogram, Inc.
+    Downloaded by the app at the user's request; not included here. Its VAE is
+    the FLUX.2 VAE. Non-commercial use only.
+
+Ideogram 4 TurboTime LoRA
+    ostris
+    https://huggingface.co/ostris/ideogram_4_turbotime_lora
+    Ideogram Non-Commercial Model Agreement (as above). Downloaded by the app at
+    the user's request and applied at run time, unmodified; not included here.
+
+Qwen3-VL-8B-Instruct (Ideogram 4's text encoder)
+    Qwen team; GGUF by unsloth
+    https://huggingface.co/unsloth/Qwen3-VL-8B-Instruct-GGUF
+    Apache 2.0. Downloaded by the app at the user's request; not included here.
+
+Qwen3.5-9B (MOSS-Image's text encoder and tokenizer)
+    Qwen team; GGUF by unsloth
+    https://huggingface.co/unsloth/Qwen3.5-9B-GGUF
+    Apache 2.0. Downloaded by the app at the user's request; not included here.
+
+Qwen3-VL-4B-Instruct (Krea 2 Turbo's text encoder)
+    Qwen team; GGUF by bartowski
+    https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct
+    https://huggingface.co/bartowski/Qwen_Qwen3-VL-4B-Instruct-GGUF
+    Apache 2.0. Downloaded by the app at the user's request; not included here.
+
+Wan 2.1 VAE (Krea 2 Turbo's VAE)
+    Wan team (Alibaba); repackaged by Comfy-Org
+    https://huggingface.co/Comfy-Org/Wan_2.1_ComfyUI_repackaged
+    Apache 2.0. Downloaded by the app at the user's request; not included here.
+
+Wan 2.2 TI2V 5B Turbo (video)
+    Wan team (Alibaba); Turbo distillation by quanhaol; Q4_0 GGUF by hum-ma
+    https://huggingface.co/Wan-AI/Wan2.2-TI2V-5B
+    https://github.com/quanhaol/Wan2.2-TI2V-5B-Turbo
+    https://huggingface.co/hum-ma/Wan2.2-TI2V-5B-Turbo-GGUF
+    Wan 2.2 is Apache 2.0. The Turbo code is CC BY-NC-SA 4.0; its weights page
+    states no licence; the GGUF is published as Apache 2.0. Downloaded by the app
+    at the user's request, unmodified; not included here.
+
+Wan 2.2 Fun 5B Control (motion transfer)
+    alibaba-pai; Q4_0 GGUF by QuantStack; FastWan by FastVideo, as a LoRA by Kijai
+    https://huggingface.co/alibaba-pai/Wan2.2-Fun-5B-Control
+    https://huggingface.co/QuantStack/Wan2.2-Fun-5B-Control-GGUF
+    https://huggingface.co/FastVideo/FastWan2.2-TI2V-5B-FullAttn-Diffusers
+    https://huggingface.co/Kijai/WanVideo_comfy
+    Wan 2.2 Fun, its GGUF and FastWan are Apache 2.0; Kijai's repackaged LoRA
+    states no licence. Downloaded by the app at the user's request, unmodified;
+    not included here.
+
+Wan 2.2 I2V A14B, 4-step distilled (video)
+    Wan team (Alibaba); distilled by lightx2v; GGUF by jayn7
+    https://huggingface.co/Wan-AI/Wan2.2-I2V-A14B
+    https://huggingface.co/lightx2v/Wan2.2-Distill-Models
+    https://huggingface.co/jayn7/WAN2.2-I2V_A14B-DISTILL-LIGHTX2V-4STEP-GGUF
+    Apache 2.0. Downloaded by the app at the user's request; not included here.
+
+umT5-XXL encoder (Wan 2.2's text encoder)
+    Google; GGUF by city96
+    https://huggingface.co/google/umt5-xxl
+    https://huggingface.co/city96/umt5-xxl-encoder-gguf
+    Apache 2.0. Downloaded by the app at the user's request; not included here.
+
+TAEHV (Wan 2.2's video decoder)
+    madebyollin
+    https://github.com/madebyollin/taehv
+    MIT licensed. Downloaded by the app at the user's request; not included here.
+
+taef2 and taef1 (tiny decoders for the FLUX.2 and FLUX.1 VAEs)
+    madebyollin
+    https://huggingface.co/madebyollin/taef2
+    https://huggingface.co/madebyollin/taef1
+    MIT licensed. Downloaded with the GPU engine; decode on the GPU route. Not included here.
+
+SAM 2.1 (hiera-tiny)
+    Meta
+    https://github.com/facebookresearch/sam2
+    Apache 2.0. Tap to select. Converted to ONNX (split trunk / prompt /
+    decoder, int8) and re-hosted at huggingface.co/AbrahamPJ/sam2-tiny-split-onnx;
+    downloaded by the app at the user's request; not included here.
+
+SegFormer-B2 clothes (ATR human parser)
+    mattmdjaga
+    https://huggingface.co/mattmdjaga/segformer_b2_clothes
+    NVIDIA's SegFormer licence, non-commercial (a fine-tune of nvidia/mit-b2).
+    Auto mask by name. Converted to ONNX (int8) and re-hosted at
+    huggingface.co/AbrahamPJ/segformer-b2-clothes-onnx; downloaded by the app at
+    the user's request; not included here.
+
+OpenNSFW2 (the content filter)
+    Copyright (c) 2021 Bosco Yung (bhky); after open_nsfw, Copyright 2016, Yahoo Inc.
+    https://github.com/bhky/opennsfw2
+    https://github.com/yahoo/open_nsfw
+    MIT licensed (open_nsfw: BSD 2-Clause). Rebuilt from its Keras weights as ONNX and
+    hosted at huggingface.co/AbrahamPJ/nightmare-nsfw-filter; downloaded by the app when
+    the user turns the content filter on; not included here.
+
+Florence-2 PromptGen v2.0 (base)
+    MiaoshouAI, fine-tuned from Microsoft's Florence-2-base-ft; ONNX graphs by
+    onnx-community
+    https://huggingface.co/MiaoshouAI/Florence-2-base-PromptGen-v2.0
+    https://huggingface.co/microsoft/Florence-2-base-ft
+    https://huggingface.co/onnx-community/Florence-2-base-ft
+    MIT licensed. A prompt from a picture (the prompt box's describe button).
+    PromptGen's weights put into onnx-community's graphs, the language half
+    quantized to int8, and hosted at huggingface.co/AbrahamPJ/florence2-promptgen-onnx;
+    downloaded by the app at the user's request; not included here.
+
+Qwen3-VL 4B Instruct, "Unredacted MAX" (GGUF)
+    Qwen team (Alibaba Cloud); abliterated and converted by prithivMLmods
+    https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct
+    https://huggingface.co/prithivMLmods/Qwen3-VL-4B-Instruct-Unredacted-MAX-GGUF
+    https://huggingface.co/AbrahamPJ/qwen3-vl-4b-unredacted-max-q4_0-gguf
+    Apache 2.0. Smart describe (a prompt from a picture, shaped for the wired
+    model). Our Q4_0 of prithivMLmods' F16 (llama-quantize, no other change) and
+    their unmodified q8_0 vision projector, downloaded by the app at the user's
+    request; not included here.
+
+llama.cpp
+    Copyright (c) 2023-2026 The ggml authors
+    https://github.com/ggml-org/llama.cpp
+    MIT licensed. Inside the picture-to-prompt engine (libnmvlm.so), v1.0.0 with
+    its mtmd library and ggml's CPU and Hexagon backends, linked into this
+    project's bridge (engines/vlm/nmvlm.cpp). Built by .github/workflows/
+    vlm-engine.yml and downloaded by the app at the user's request.
+
+WD ViT Tagger v3
+    SmilingWolf
+    https://huggingface.co/SmilingWolf/wd-vit-tagger-v3
+    Apache 2.0. Danbooru tags from a picture (the describe button's Tags).
+    Unmodified, downloaded by the app from SmilingWolf's repository at the
+    user's request; not included here.
+
+Danbooru tag list (danbooru.csv)
+    Dominik Reh, from a1111-sd-webui-tagcomplete
+    https://github.com/DominikDoom/a1111-sd-webui-tagcomplete
+    MIT licensed. Tag autocomplete under a prompt box. Copied unchanged with its
+    licence to huggingface.co/AbrahamPJ/nightmare-tags; downloaded by the app at
+    the user's request; not included here.
+
+Foxlet Translate
+    Copyright (c) 2026 yinvoker
+    https://github.com/yinvoke/foxlet-translate
+    MIT licensed. Offline prompt translation (Russian/Chinese to English).
+    Built from source at v0.6.0 with the local build changes in
+    tools/foxlet-overrides.patch, and shipped as libfoxlet.so inside this app.
+    Its full third-party notices ship in the APK under
+    io/github/yinvoker/foxlet/licenses/.
+
+Bergamot translator
+    Mozilla and the Bergamot project
+    https://github.com/mozilla/translations (inference/)
+    MPL-2.0. Inside libfoxlet.so. The corresponding source, including
+    Foxlet's changes, is at the Foxlet repository above.
+
+Marian NMT
+    Copyright (c) 2016 Marcin Junczys-Dowmunt, the University of Edinburgh, Adam
+    Mickiewicz University
+    https://github.com/marian-nmt/marian-dev
+    MIT licensed. Inside libfoxlet.so, with SentencePiece and ruy (Apache 2.0)
+    and further components listed in Foxlet's notices.
+
+Firefox Translations models (ru-en, zh-en)
+    Mozilla
+    https://github.com/mozilla/firefox-translations-models
+    MPL-2.0, unmodified. Re-hosted at
+    https://huggingface.co/AbrahamPJ/nightmare-translate and downloaded by
+    the app at the user's request; not included here.
+
+
+ControlNet 1.1 (canny, depth, openpose) for SD 1.5
+    Lvmin Zhang (lllyasviel)
+    https://huggingface.co/lllyasviel/control_v11p_sd15_canny
+    https://huggingface.co/lllyasviel/control_v11f1p_sd15_depth
+    https://huggingface.co/lllyasviel/control_v11p_sd15_openpose
+    CreativeML OpenRAIL-M; its use-based restrictions apply. Converted to QNN
+    context binaries (the openpose one by LocalDream) and re-hosted at
+    https://huggingface.co/AbrahamPJ/nightmare-sd15-controlnet-qnn, downloaded
+    by the app at the user's request; not included here.
+
+SDXL ControlNets (canny, depth, openpose) for SDXL Swap
+    Hugging Face diffusers team; Thibaud Zamora
+    https://huggingface.co/diffusers/controlnet-canny-sdxl-1.0
+    https://huggingface.co/diffusers/controlnet-depth-sdxl-1.0
+    https://huggingface.co/thibaud/controlnet-openpose-sdxl-1.0
+    Canny and depth: CreativeML Open RAIL++-M; its use-based restrictions
+    apply. Openpose: its card refers to OpenPose's licence (CMU, non-commercial
+    use). Converted to QNN context binaries per chip and re-hosted at
+    https://huggingface.co/AbrahamPJ/nightmare-sdxl-controlnet-qnn, downloaded
+    by the app at the user's request; not included here.
+
+IP-Adapter Plus / Plus Face SDXL heads
+    Tencent AI Lab (h94/IP-Adapter, sdxl_models), Apache 2.0
+    Converted to ONNX (int8 weights) beside the SD 1.5 heads at
+    https://huggingface.co/AbrahamPJ/nightmare-ip-adapter. Downloaded at the
+    user's request.
+
+ADetailer face and hand detectors (Fix faces, Fix hands)
+    Bingsu (face_yolov8n, hand_yolov8n), built on Ultralytics YOLOv8
+    https://huggingface.co/Bingsu/adetailer
+    AGPL-3.0 (Ultralytics YOLOv8); the model card itself says Apache 2.0.
+    Exported to ONNX unchanged and
+    mirrored at https://huggingface.co/AbrahamPJ/nightmare-adetailer;
+    downloaded at the user's request.
+
+LivePortrait (Face edit, Edit face in Results, Animate a portrait)
+    Copyright (c) 2024 Kuaishou Visual Generation and Interaction Center
+    https://github.com/KwaiVGI/LivePortrait, MIT.
+    The YOLOFace detector it uses is GPL-3.0.
+    Converted to QNN context binaries per chip (with the YOLOFace detector and
+    the 2DFAN4 landmarker it needs) by facefusion-mobile and hosted at
+    https://huggingface.co/AbrahamPJ/facefusion-mobile-models; downloaded at
+    the user's request. Its keypoint and image code (ffportrait, ffcv) is
+    facefusion-mobile's, by the same author.
+    facefusion-mobile is a port of FaceFusion by Henry Ruhs,
+    https://github.com/facefusion/facefusion, OpenRAIL-AS; its use restrictions apply.
+
+Anima 2.9B Turbo LoRA (built into Anima 2.9B)
+    Karely_ai
+    https://civitai.com/models/2857451/anima-29b-turbo-lora-remapped
+    CivitAI permissions: re-hosting, derivatives and commercial use allowed,
+    no credit required. Re-hosted unchanged at
+    https://huggingface.co/AbrahamPJ/nightmare-anima-turbo-lora; downloaded
+    with Anima 2.9B at the user's request.
+
+SnapRef v3 (Anima's character from one picture)
+    0ppxnhximxr
+    https://huggingface.co/0ppxnhximxr/snapref-v3
+    CircleStone Labs Non-Commercial License (a derivative of CircleStone Labs' Anima).
+    Downloaded from its own repository at the user's request and repacked on the phone;
+    not re-hosted and not part of the app itself.
+    The engine's reading of it (backend-patches/dit/190) follows the author's ComfyUI node,
+    https://github.com/ArcAnima/SnapRef, Apache 2.0.
+
+DWPose (RTMPose-L wholebody: the body, hands and face for the openpose
+ControlNet and for Motion transfer)
+    IDEA Research (Yang et al.)
+    https://huggingface.co/yzd-v/DWPose
+    Apache 2.0. Downloaded from its own repository at the user's request, unmodified.
+
+IFRNet-S (Smooth motion)
+    Lingtong Kong et al.
+    https://github.com/ltkong218/IFRNet
+    https://huggingface.co/AbrahamPJ/nightmare-ifrnet
+    MIT. Its GoPro weights, converted by this project to NPU context binaries;
+    downloaded at the user's request, not included here.
+
+YOLOX (finds the people DWPose reads for the openpose ControlNet)
+    Megvii Inc.
+    https://github.com/Megvii-BaseDetection/YOLOX
+    Apache 2.0. Downloaded from its own releases at the user's request,
+    unmodified.
+
+MoveNet MultiPose Lightning (the openpose detector)
+    Google; ONNX export by Xenova
+    https://huggingface.co/Xenova/movenet-multipose-lightning
+    Apache 2.0. Downloaded from its own repository at the user's request.
+    The skeleton renderer follows controlnet_aux's OpenPose drawing convention
+    and is ported from LocalDream.
+
+Depth Anything V2 Small (the depth estimator)
+    Lihe Yang et al.; ONNX export by onnx-community
+    https://huggingface.co/onnx-community/depth-anything-v2-small
+    Apache 2.0 (the Small model). Downloaded from its own repository at the
+    user's request.
+
+IP-Adapter Plus / Plus Face (SD 1.5) and the CLIP ViT-H/14 image encoder
+    Tencent AI Lab (h94/IP-Adapter), Apache 2.0; OpenCLIP ViT-H-14 laion2B, MIT
+    https://huggingface.co/h94/IP-Adapter
+    Converted to ONNX (encoder truncated to its penultimate layer, int16
+    weights; heads int8) and re-hosted at
+    https://huggingface.co/AbrahamPJ/nightmare-ip-adapter. Downloaded at the
+    user's request.
+
+AbsoluteReality, Anything V5, ChilloutMix, CuteYukiMix, QteaMix (SD 1.5)
+    Their authors
+    Converted and published by xororz (https://huggingface.co/xororz). Each
+    checkpoint's own licence and its author's permissions apply. Downloaded by
+    the app at the user's request; not included here.
+
+AbsoluteReality v1.8.1, CuteYukiMix, Anything V5 (the SD 1.5 Swap defaults)
+    Lykon; kemiaomiao; Yuno779
+    Converted with npuforge (https://github.com/AbrahamPaulJ/npuforge) as
+    SD1.5 Swap and re-hosted at
+    https://huggingface.co/AbrahamPJ/nightmare-sd15-swap-models. Each
+    checkpoint's own licence and its author's permissions apply
+    (CreativeML OpenRAIL-M for SD 1.5 derivatives; CuteYukiMix's CivitAI page
+    grants no extra permissions).
+
+Illustrious XL v1.0, Juggernaut XL Ragnarok (the SDXL Swap defaults)
+    OnomaAI Research; RunDiffusion
+    Converted with npuforge as SDXL Swap v2 and re-hosted at
+    https://huggingface.co/AbrahamPJ/nightmare-sdxl-swap-models. Illustrious
+    XL v1.0 is under CreativeML Open RAIL++-M; Juggernaut XL under CreativeML
+    Open RAIL-M with RunDiffusion's terms (no paid API deployment without
+    their licence). Each licence's use restrictions apply.
+
+Community SDXL and SDXL Swap conversions (the Community tab)
+    Converted with npuforge on an 8 Gen 3 by JIONing and
+    hosted on their own Hugging Face pages. Each checkpoint stays under its
+    own author's licence, whose use restrictions apply. Downloaded by the app
+    at the user's request, unmodified; not included here.
+
+NSFW Wan 1.3B (shown with Show mature content on)
+    NSFW-API, a fine-tune of Wan 2.1 T2V 1.3B (Wan team, Apache 2.0)
+    https://huggingface.co/NSFW-API/NSFW_Wan_1.3b
+    CreativeML OpenRAIL-M as its model card states. Downloaded from its own
+    repository at the user's request and converted to Q8_0 on the phone. Runs
+    with the CausVid LoRA (Tianwei Yin et al., https://huggingface.co/tianweiy/CausVid,
+    CC BY-NC 4.0) as extracted by Kijai, https://huggingface.co/Kijai/WanVideo_comfy.
+
+CLIP tokenizer (counting SD 1.5 and SDXL prompt tokens)
+    OpenAI, https://github.com/openai/CLIP, MIT.
+
+AndroidX, Jetpack Compose, kotlinx.coroutines
+    Google; JetBrains. Apache 2.0. Libraries inside the APK.
+
+Inter (the app's typeface, bundled in app/src/main/res/font)
+    Copyright (c) 2016 The Inter Project Authors (https://github.com/rsms/inter)
+    SIL Open Font License 1.1 (https://openfontlicense.org).
+
+
+LICENCE TEXTS
+-------------
+
+The components above that say MIT, BSD 2-Clause or Apache 2.0 are used under the texts
+below, each with the copyright line of its own entry. The BSD-3-Clause text stands under
+Real-ESRGAN.
+
+MIT License
+    Permission is hereby granted, free of charge, to any person obtaining a copy
+    of this software and associated documentation files (the "Software"), to deal
+    in the Software without restriction, including without limitation the rights
+    to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+    copies of the Software, and to permit persons to whom the Software is
+    furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice shall be included in all
+    copies or substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+    OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+    SOFTWARE.
+
+BSD 2-Clause License (open_nsfw, Copyright 2016, Yahoo Inc.)
+    Redistribution and use in source and binary forms, with or without modification, are
+    permitted provided that the following conditions are met:
+    1. Redistributions of source code must retain the above copyright notice, this list of
+       conditions and the following disclaimer.
+    2. Redistributions in binary form must reproduce the above copyright notice, this list of
+       conditions and the following disclaimer in the documentation and/or other materials
+       provided with the distribution.
+    THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY
+    EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF
+    MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE
+    COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
+    EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+    SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+    HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR
+    TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+    SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+Apache License 2.0
+                                     Apache License
+                               Version 2.0, January 2004
+                            http://www.apache.org/licenses/
+
+       TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
+
+       1. Definitions.
+
+          "License" shall mean the terms and conditions for use, reproduction,
+          and distribution as defined by Sections 1 through 9 of this document.
+
+          "Licensor" shall mean the copyright owner or entity authorized by
+          the copyright owner that is granting the License.
+
+          "Legal Entity" shall mean the union of the acting entity and all
+          other entities that control, are controlled by, or are under common
+          control with that entity. For the purposes of this definition,
+          "control" means (i) the power, direct or indirect, to cause the
+          direction or management of such entity, whether by contract or
+          otherwise, or (ii) ownership of fifty percent (50%) or more of the
+          outstanding shares, or (iii) beneficial ownership of such entity.
+
+          "You" (or "Your") shall mean an individual or Legal Entity
+          exercising permissions granted by this License.
+
+          "Source" form shall mean the preferred form for making modifications,
+          including but not limited to software source code, documentation
+          source, and configuration files.
+
+          "Object" form shall mean any form resulting from mechanical
+          transformation or translation of a Source form, including but
+          not limited to compiled object code, generated documentation,
+          and conversions to other media types.
+
+          "Work" shall mean the work of authorship, whether in Source or
+          Object form, made available under the License, as indicated by a
+          copyright notice that is included in or attached to the work
+          (an example is provided in the Appendix below).
+
+          "Derivative Works" shall mean any work, whether in Source or Object
+          form, that is based on (or derived from) the Work and for which the
+          editorial revisions, annotations, elaborations, or other modifications
+          represent, as a whole, an original work of authorship. For the purposes
+          of this License, Derivative Works shall not include works that remain
+          separable from, or merely link (or bind by name) to the interfaces of,
+          the Work and Derivative Works thereof.
+
+          "Contribution" shall mean any work of authorship, including
+          the original version of the Work and any modifications or additions
+          to that Work or Derivative Works thereof, that is intentionally
+          submitted to Licensor for inclusion in the Work by the copyright owner
+          or by an individual or Legal Entity authorized to submit on behalf of
+          the copyright owner. For the purposes of this definition, "submitted"
+          means any form of electronic, verbal, or written communication sent
+          to the Licensor or its representatives, including but not limited to
+          communication on electronic mailing lists, source code control systems,
+          and issue tracking systems that are managed by, or on behalf of, the
+          Licensor for the purpose of discussing and improving the Work, but
+          excluding communication that is conspicuously marked or otherwise
+          designated in writing by the copyright owner as "Not a Contribution."
+
+          "Contributor" shall mean Licensor and any individual or Legal Entity
+          on behalf of whom a Contribution has been received by Licensor and
+          subsequently incorporated within the Work.
+
+       2. Grant of Copyright License. Subject to the terms and conditions of
+          this License, each Contributor hereby grants to You a perpetual,
+          worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+          copyright license to reproduce, prepare Derivative Works of,
+          publicly display, publicly perform, sublicense, and distribute the
+          Work and such Derivative Works in Source or Object form.
+
+       3. Grant of Patent License. Subject to the terms and conditions of
+          this License, each Contributor hereby grants to You a perpetual,
+          worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+          (except as stated in this section) patent license to make, have made,
+          use, offer to sell, sell, import, and otherwise transfer the Work,
+          where such license applies only to those patent claims licensable
+          by such Contributor that are necessarily infringed by their
+          Contribution(s) alone or by combination of their Contribution(s)
+          with the Work to which such Contribution(s) was submitted. If You
+          institute patent litigation against any entity (including a
+          cross-claim or counterclaim in a lawsuit) alleging that the Work
+          or a Contribution incorporated within the Work constitutes direct
+          or contributory patent infringement, then any patent licenses
+          granted to You under this License for that Work shall terminate
+          as of the date such litigation is filed.
+
+       4. Redistribution. You may reproduce and distribute copies of the
+          Work or Derivative Works thereof in any medium, with or without
+          modifications, and in Source or Object form, provided that You
+          meet the following conditions:
+
+          (a) You must give any other recipients of the Work or
+              Derivative Works a copy of this License; and
+
+          (b) You must cause any modified files to carry prominent notices
+              stating that You changed the files; and
+
+          (c) You must retain, in the Source form of any Derivative Works
+              that You distribute, all copyright, patent, trademark, and
+              attribution notices from the Source form of the Work,
+              excluding those notices that do not pertain to any part of
+              the Derivative Works; and
+
+          (d) If the Work includes a "NOTICE" text file as part of its
+              distribution, then any Derivative Works that You distribute must
+              include a readable copy of the attribution notices contained
+              within such NOTICE file, excluding those notices that do not
+              pertain to any part of the Derivative Works, in at least one
+              of the following places: within a NOTICE text file distributed
+              as part of the Derivative Works; within the Source form or
+              documentation, if provided along with the Derivative Works; or,
+              within a display generated by the Derivative Works, if and
+              wherever such third-party notices normally appear. The contents
+              of the NOTICE file are for informational purposes only and
+              do not modify the License. You may add Your own attribution
+              notices within Derivative Works that You distribute, alongside
+              or as an addendum to the NOTICE text from the Work, provided
+              that such additional attribution notices cannot be construed
+              as modifying the License.
+
+          You may add Your own copyright statement to Your modifications and
+          may provide additional or different license terms and conditions
+          for use, reproduction, or distribution of Your modifications, or
+          for any such Derivative Works as a whole, provided Your use,
+          reproduction, and distribution of the Work otherwise complies with
+          the conditions stated in this License.
+
+       5. Submission of Contributions. Unless You explicitly state otherwise,
+          any Contribution intentionally submitted for inclusion in the Work
+          by You to the Licensor shall be under the terms and conditions of
+          this License, without any additional terms or conditions.
+          Notwithstanding the above, nothing herein shall supersede or modify
+          the terms of any separate license agreement you may have executed
+          with Licensor regarding such Contributions.
+
+       6. Trademarks. This License does not grant permission to use the trade
+          names, trademarks, service marks, or product names of the Licensor,
+          except as required for reasonable and customary use in describing the
+          origin of the Work and reproducing the content of the NOTICE file.
+
+       7. Disclaimer of Warranty. Unless required by applicable law or
+          agreed to in writing, Licensor provides the Work (and each
+          Contributor provides its Contributions) on an "AS IS" BASIS,
+          WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
+          implied, including, without limitation, any warranties or conditions
+          of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A
+          PARTICULAR PURPOSE. You are solely responsible for determining the
+          appropriateness of using or redistributing the Work and assume any
+          risks associated with Your exercise of permissions under this License.
+
+       8. Limitation of Liability. In no event and under no legal theory,
+          whether in tort (including negligence), contract, or otherwise,
+          unless required by applicable law (such as deliberate and grossly
+          negligent acts) or agreed to in writing, shall any Contributor be
+          liable to You for damages, including any direct, indirect, special,
+          incidental, or consequential damages of any character arising as a
+          result of this License or out of the use or inability to use the
+          Work (including but not limited to damages for loss of goodwill,
+          work stoppage, computer failure or malfunction, or any and all
+          other commercial damages or losses), even if such Contributor
+          has been advised of the possibility of such damages.
+
+       9. Accepting Warranty or Additional Liability. While redistributing
+          the Work or Derivative Works thereof, You may choose to offer,
+          and charge a fee for, acceptance of support, warranty, indemnity,
+          or other liability obligations and/or rights consistent with this
+          License. However, in accepting such obligations, You may act only
+          on Your own behalf and on Your sole responsibility, not on behalf
+          of any other Contributor, and only if You agree to indemnify,
+          defend, and hold each Contributor harmless for any liability
+          incurred by, or claims asserted against, such Contributor by reason
+          of your accepting any such warranty or additional liability.
+
+       END OF TERMS AND CONDITIONS
+
+       APPENDIX: How to apply the Apache License to your work.
+
+          To apply the Apache License to your work, attach the following
+          boilerplate notice, with the fields enclosed by brackets "[]"
+          replaced with your own identifying information. (Don't include
+          the brackets!)  The text should be enclosed in the appropriate
+          comment syntax for the file format. We also recommend that a
+          file or class name and description of purpose be included on the
+          same "printed page" as the copyright notice for easier
+          identification within third-party archives.
+
+       Copyright [yyyy] [name of copyright owner]
+
+       Licensed under the Apache License, Version 2.0 (the "License");
+       you may not use this file except in compliance with the License.
+       You may obtain a copy of the License at
+
+           http://www.apache.org/licenses/LICENSE-2.0
+
+       Unless required by applicable law or agreed to in writing, software
+       distributed under the License is distributed on an "AS IS" BASIS,
+       WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+       See the License for the specific language governing permissions and
+       limitations under the License.
+
+
+NON-COMMERCIAL
+--------------
+
+CC BY-NC 4.0 permits sharing and adaptation for non-commercial purposes only.
+Selling this software, or distributing it as part of a commercial offering, is
+not permitted by this licence.

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The real theme is Compose (ui/Theme.kt). This exists only so the window
+         background matches before Compose draws: without it the app flashes
+         another colour on launch, which looks like a crash. The light look is the
+         default one, whatever the phone's own setting is (Prefs.theme). -->
+    <style name="Theme.Nightmare" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/surface</item>
+        <item name="android:statusBarColor">@color/surface</item>
+        <item name="android:navigationBarColor">@color/surface</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+        <!-- The app draws its own dark look: a phone that darkens light apps by itself must not do it twice. -->
+        <item name="android:forceDarkAllowed">false</item>
+    </style>
+</resources>

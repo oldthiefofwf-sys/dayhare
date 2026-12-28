@@ -1,0 +1,100 @@
+package com.abrah.nightmare.canvas
+
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.dp
+import com.abrah.nightmare.DeviceProbe
+import com.abrah.nightmare.ModelSpec
+import com.abrah.nightmare.R
+import com.abrah.nightmare.RunOn
+import com.abrah.nightmare.ui.MeasureTextStyle
+import com.abrah.nightmare.ui.Radius
+import com.abrah.nightmare.ui.studio
+
+/**
+ * ⭐⭐ The two small cards right of the seed (the user, 2026-12-19): this phone's NPU, and where the flow's model runs.
+ *
+ * ⚠ The rule, one for every model type: **a card on the run bar opens something**. The NPU is the phone's, so its card is
+ * on every flow. The mode card is there only where Run on exists ([com.abrah.nightmare.DitRoute.offered], the DiT picture
+ * models, and Wan on an 8 Elite): SD 1.5, SDXL, other video and music have one route and nothing to choose, so they show none.
+ *
+ * ⭐ Over ComfyUI's nodes there is no seed row (their KSampler keeps its seed on the node), so the mode card alone stands in
+ * the row of "+ Node", at no cost in height, and RAM in a line of its own above it (the user, 2026-12-28).
+ */
+data class RunCards(
+    val caps: DeviceProbe.Caps,
+    /** ⭐ The flow's first model with a Run on choice, in run order; null hides the mode card. */
+    val spec: ModelSpec? = null,
+    /** ⭐ Where [spec] runs now, Auto resolved ([com.abrah.nightmare.ui.routeOf], the Models card's own words). */
+    val route: String = "",
+    /** ⭐ The sidebar's Device popup ([com.abrah.nightmare.ui.DeviceSheet]). */
+    val onDevice: () -> Unit = {},
+    val onRunOn: (ModelSpec, RunOn) -> Unit = { _, _ -> },
+    /** ⚠ False while the app works, as the Models page's Run on is: the mode card dims and cannot be tapped. */
+    val canChoose: Boolean = true,
+)
+
+/** ⭐ "v79", or null where no Snapdragon NPU was detected: not a Snapdragon, or a chip nothing is known of. */
+internal fun htpOf(caps: DeviceProbe.Caps): String? = if (caps.qualcomm && caps.known) "v${caps.arch}" else null
+
+/** ⚠ One item of the seed row, so the pair wraps together and never splits over two lines. */
+@Composable
+internal fun RunBarCards(cards: RunCards) {
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+        BarCard(
+            stringResource(R.string.bar_htp, htpOf(cards.caps) ?: stringResource(R.string.bar_htp_none)),
+            onClickLabel = stringResource(R.string.device_title),
+            onClick = cards.onDevice,
+        )
+        RunModeCard(cards)
+    }
+}
+
+/** ⭐ Where the flow's model runs, and the choice behind it. Nothing where there is none. */
+@Composable
+internal fun RunModeCard(cards: RunCards) {
+    val spec = cards.spec ?: return
+    var choosing by remember(spec.id) { mutableStateOf(false) }
+    BarCard(cards.route, onClickLabel = stringResource(R.string.run_on_title, spec.label), onClick = { choosing = true }, enabled = cards.canChoose)
+    // ⭐ The SAME popup as the model's ⋮ on the Models page.
+    if (choosing) com.abrah.nightmare.ui.RunOnDialog(spec, onPick = { cards.onRunOn(spec, it) }, onDismiss = { choosing = false })
+}
+
+/**
+ * ⭐ The compact button's look ([com.abrah.nightmare.ui.StudioTextButton]: an outlined edge, the accent label) at the seed
+ * row's height. ⚠ Not the RAM pill's borderless ground: on the Run bar's card that ground is the card's own colour, and the
+ * two read as plain text nobody would tap.
+ */
+@Composable
+private fun BarCard(text: String, onClickLabel: String, onClick: () -> Unit, enabled: Boolean = true) {
+    val shape = RoundedCornerShape(Radius.badge)
+    Row(
+        Modifier.alpha(if (enabled) 1f else 0.38f)
+            .heightIn(min = 28.dp)
+            .clip(shape)
+            .border(1.dp, MaterialTheme.studio.controlBorder, shape)
+            .clickable(enabled = enabled, role = Role.Button, onClickLabel = onClickLabel, onClick = onClick)
+            .padding(horizontal = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(text, style = MeasureTextStyle, color = MaterialTheme.studio.accentText, maxLines = 1, softWrap = false)
+    }
+}

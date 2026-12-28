@@ -1,0 +1,204 @@
+package com.abrah.nightmare.api.comfy
+
+import com.abrah.nightmare.Graph
+import com.abrah.nightmare.LoraLibrary
+import com.abrah.nightmare.ModelCatalog
+import com.abrah.nightmare.ModelSpec
+import com.abrah.nightmare.NODE_TYPES
+import com.abrah.nightmare.SdSampler
+import com.abrah.nightmare.music.MusicNode
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import java.io.File
+import java.nio.file.Files
+
+/** ⭐⭐ ComfyUI's workflows for clips and songs over `POST /prompt`, written as its templates are, down to the file names; what the engine is asked for. */
+@RunWith(RobolectricTestRunner::class)
+class ComfyClipsTest {
+    private lateinit var root: File
+    private lateinit var files: ComfyFiles
+    private val phone = FakePhone(
+        ModelCatalog.video + ModelCatalog.byId("krea2_turbo")!! + ModelCatalog.byId("z_image_turbo")!!,
+        loraFiles = mapOf("wan.safetensors" to LoraLibrary.Base.WAN, "song.safetensors" to LoraLibrary.Base.ACE),
+    ).apply { songs = listOf(ComfySong(MusicNode.TURBO, "acestep15_turbo", "ACE-Step 1.5", true)) }
+
+    @Before fun open() { root = Files.createTempDirectory("comfy").toFile(); files = ComfyFiles(root) }
+    @After fun close() { root.deleteRecursively() }
+
+    private fun plan(prompt: String) = Planner(phone, ComfyNodes.ALL, JSONObject(prompt)).also { it.files = files }.plan()
+    private val shown = LinkedHashMap<String, JSONObject>()
+    private fun run(prompt: String): List<String> {
+        val p = plan(prompt)
+        val x = Exec(phone, object : RenderEvents {}, files, prompt)
+        for (n in p.nodes) n.run?.invoke(x)?.let { shown[n.id] = it.ui }
+        return p.notes.map { it.text }
+    }
+    private fun refused(prompt: String): Problem = try { plan(prompt); throw AssertionError("not refused") } catch (e: Refused) { e.problems.first() }
+
+    private fun n(cls: String, vararg inputs: Pair<String, Any>) = JSONObject().put("class_type", cls).put("inputs", JSONObject().apply { inputs.forEach { (k, v) -> put(k, if (v is List<*>) org.json.JSONArray(v) else v) } })
+    private fun flow(vararg nodes: Pair<String, JSONObject>) = JSONObject().apply { nodes.forEach { (k, v) -> put(k, v) } }.toString()
+    private fun at(id: String, slot: Int = 0) = listOf(id, slot)
+
+    private fun sampler(model: String = "u", positive: List<Any> = at("p"), negative: List<Any> = at("q"), latent: List<Any> = at("l"), vararg more: Pair<String, Any>) =
+        n("KSampler", "seed" to 7, "steps" to 4, "cfg" to 1, "sampler_name" to "euler", "scheduler" to "simple", "denoise" to 1, "model" to at(model), "positive" to positive, "negative" to negative, "latent_image" to latent, *more)
+    private fun ending(fps: Int, latent: String = "k", vararg audio: Pair<String, Any>) = arrayOf(
+        "d" to n("VAEDecode", "samples" to at(latent), "vae" to at("v")), "c" to n("CreateVideo", "images" to at("d"), "fps" to fps, *audio),
+        "s" to n("SaveVideo", "video" to at("c"), "filename_prefix" to "video/ComfyUI", "format" to "auto", "codec" to "auto"),
+    )
+
+    @Test fun wansTemplateIsOneClip() {
+        val notes = run(flow(
+            "u" to n("UNETLoader", "unet_name" to "wan2.2_ti2v_5B_fp16.safetensors", "weight_dtype" to "default"), "m" to n("ModelSamplingSD3", "model" to at("u"), "shift" to 8),
+            "t" to n("CLIPLoader", "clip_name" to "umt5_xxl_fp8_e4m3fn_scaled.safetensors", "type" to "wan", "device" to "default"), "v" to n("VAELoader", "vae_name" to "wan2.2_vae.safetensors"),
+            "p" to n("CLIPTextEncode", "text" to "a fox runs", "clip" to at("t")), "q" to n("CLIPTextEncode", "text" to "blurry", "clip" to at("t")),
+            "l" to n("Wan22ImageToVideoLatent", "vae" to at("v"), "width" to 1280, "height" to 704, "length" to 121, "batch_size" to 1), "k" to sampler("m"), *ending(24),
+        ))
+        val j = phone.clips.single()
+        assertEquals(ModelCatalog.WAN22.id, j.spec.id)
+        assertEquals("a fox runs" to "blurry", j.prompt to j.negative)
+        assertEquals(listOf(1280, 704, 121, 7), listOf(j.width, j.height, j.frames, j.seed))
+        assertEquals("5", j.seconds)
+        assertNull(j.start)
+        assertTrue("$notes", notes.any { "wan2.2_ti2v_5B" in it } && notes.any { "shift" in it })
+        val f = shown.getValue("s").getJSONArray("images").getJSONObject(0)
+        assertTrue(f.getString("filename").endsWith(".mp4") && files.file(f.getString("filename"), f.getString("subfolder"), f.getString("type")).isFile)
+    }
+
+    private fun two(second: String = "wan2.2_i2v_low_noise_14B_fp8_scaled.safetensors", vararg more: Pair<String, JSONObject>) = flow(
+        "u" to n("UNETLoader", "unet_name" to "wan2.2_i2v_high_noise_14B_fp8_scaled.safetensors", "weight_dtype" to "default"), "u2" to n("UNETLoader", "unet_name" to second, "weight_dtype" to "default"),
+        "t" to n("CLIPLoader", "clip_name" to "umt5_xxl_fp8_e4m3fn_scaled.safetensors", "type" to "wan"), "v" to n("VAELoader", "vae_name" to "wan_2.1_vae.safetensors"), "i" to n("LoadImage", "image" to "a.png"),
+        "p" to n("CLIPTextEncode", "text" to "she turns", "clip" to at("t")), "q" to n("CLIPTextEncode", "text" to "", "clip" to at("t")),
+        "w" to n("WanImageToVideo", "positive" to at("p"), "negative" to at("q"), "vae" to at("v"), "width" to 640, "height" to 640, "length" to 33, "batch_size" to 1, "start_image" to at("i")),
+        "k1" to n("KSamplerAdvanced", "add_noise" to "enable", "noise_seed" to 5, "steps" to 4, "cfg" to 1, "sampler_name" to "euler", "scheduler" to "simple", "start_at_step" to 0, "end_at_step" to 2, "return_with_leftover_noise" to "enable",
+            "model" to at("u"), "positive" to at("w", 0), "negative" to at("w", 1), "latent_image" to at("w", 2)),
+        "k" to n("KSamplerAdvanced", "add_noise" to "disable", "noise_seed" to 0, "steps" to 4, "cfg" to 1, "sampler_name" to "euler", "scheduler" to "simple", "start_at_step" to 2, "end_at_step" to 10000, "return_with_leftover_noise" to "disable",
+            "model" to at("u2"), "positive" to at("w", 0), "negative" to at("w", 1), "latent_image" to at("k1")), *ending(16), *more,
+    )
+
+    /** ⭐ ComfyUI runs its two experts one after the other; here that is one render. */
+    @Test fun wan14sTwoSamplersAreOneClip() {
+        files.upload(FakePhone.picture(900, 600), "a.png", "", "input", true)
+        run(two())
+        val j = phone.clips.single()
+        assertEquals(ModelCatalog.WAN22_A14B_I2V.id, j.spec.id)
+        assertEquals(listOf(640, 640, 33, 5), listOf(j.width, j.height, j.frames, j.seed))
+        assertEquals("cut to the clip's shape", 600 to 600, j.start!!.w to j.start!!.h)
+        assertNotNull(refused(two(second = "wan2.2_ti2v_5B_fp16.safetensors")).instead)
+        assertTrue(refused(two(more = arrayOf("d1" to n("VAEDecode", "samples" to at("k1"), "vae" to at("v")), "x" to n("PreviewImage", "images" to at("d1"))))).message.contains("noise"))
+    }
+
+    private fun fun_(audio: Boolean) = flow(
+        "u" to n("UNETLoader", "unet_name" to "wan2.2_fun_control_5B_bf16.safetensors", "weight_dtype" to "default"), "t" to n("CLIPLoader", "clip_name" to "umt5_xxl_fp8_e4m3fn_scaled.safetensors", "type" to "wan"),
+        "v" to n("VAELoader", "vae_name" to "wan2.2_vae.safetensors"), "i" to n("LoadImage", "image" to "a.png"), "f" to n("LoadVideo", "file" to "dance_480x832_72.mp4"), "g" to n("GetVideoComponents", "video" to at("f")),
+        "p" to n("CLIPTextEncode", "text" to "she dances", "clip" to at("t")), "q" to n("CLIPTextEncode", "text" to "", "clip" to at("t")),
+        "w" to n("Wan22FunControlToVideo", "positive" to at("p"), "negative" to at("q"), "vae" to at("v"), "width" to 480, "height" to 832, "length" to 121, "batch_size" to 1, "ref_image" to at("i"), "control_video" to at("g")),
+        "k" to sampler(positive = at("w", 0), negative = at("w", 1), latent = at("w", 2)), *(if (audio) ending(24, "k", "audio" to at("g", 1)) else ending(24)),
+    )
+
+    @Test fun motionFollowsTheVideoAndStopsWhereItDoes() {
+        files.upload(FakePhone.picture(480, 832), "a.png", "", "input", true)
+        files.upload(byteArrayOf(1), "dance_480x832_72.mp4", "", "input", true)
+        val notes = run(fun_(audio = true))
+        val j = phone.clips.single()
+        assertEquals(ModelCatalog.WAN22_FUN.id, j.spec.id)
+        assertTrue(j.control!!.path.endsWith("dance_480x832_72.mp4") && j.keepsSound)
+        assertEquals(72, j.frames)
+        assertTrue("$notes", notes.any { "the driving video ends there" in it })
+        run(fun_(audio = false))
+        assertFalse(phone.clips.last().keepsSound)
+    }
+
+    private fun h3(audio: String = "wan", vararg more: Pair<String, JSONObject>) = flow(
+        "u" to n("UNETLoader", "unet_name" to "minimax_h3_fl2va_pruned_int8_convrot.safetensors", "weight_dtype" to "default"), "t" to n("CLIPLoader", "clip_name" to "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors", "type" to "minimax"),
+        "v" to n("VAELoader", "vae_name" to "minimax_h3_video_vae_int8_convrot.safetensors"), "a" to n("VAELoader", "vae_name" to "minimax_h3_audio_vae_fp32.safetensors"),
+        "l" to n("MiniMaxH3ImageToVideo", "clip" to at("t"), "vae" to at("v"), "prompt" to "a cafe", "width" to 384, "height" to 672, "length" to 56),
+        "o" to n("RandomNoise", "noise_seed" to 9), "z" to n("KSamplerSelect", "sampler_name" to "res_multistep"), "b" to n("BasicScheduler", "model" to at("u"), "scheduler" to "simple", "steps" to 4, "denoise" to 1), "y" to n("BasicGuider", "model" to at("u"), "conditioning" to at("l")),
+        "k" to n("SamplerCustomAdvanced", "noise" to at("o"), "guider" to at("y"), "sampler" to at("z"), "sigmas" to at("b"), "latent_image" to at("l", 1)),
+        "e" to n("VAEDecodeAudio", "samples" to at("k"), "vae" to at(if (audio == "wan") "a" else "v")), *ending(24, "k", "audio" to at("e")), *more,
+    )
+
+    @Test fun h3MakesASoundWithIt() {
+        val notes = run(h3())
+        val j = phone.clips.single()
+        assertEquals(ModelCatalog.MINIMAX_H3.id to "a cafe", j.spec.id to j.prompt)
+        assertEquals(listOf(384, 672, 56, 9), listOf(j.width, j.height, j.frames, j.seed))
+        assertTrue("its own sampler and steps are asked for: $notes", notes.none { "distilled" in it || "sound of its own" in it })
+        assertTrue("the picture's VAE decodes no sound", refused(h3("other")).node == "e")
+    }
+
+    private fun song(more: Array<Pair<String, JSONObject>> = emptyArray(), model: String = "u", vararg said: Pair<String, Any>) = flow(
+        "u" to n("UNETLoader", "unet_name" to "acestep_v1.5_turbo.safetensors", "weight_dtype" to "default"), "t" to n("DualCLIPLoader", "clip_name1" to "qwen_0.6b_ace15.safetensors", "clip_name2" to "qwen_1.7b_ace15.safetensors", "type" to "ace"),
+        "v" to n("VAELoader", "vae_name" to "ace_1.5_vae.safetensors"), "l" to n("EmptyAceStep1.5LatentAudio", "seconds" to 30, "batch_size" to 1),
+        "p" to n("TextEncodeAceStepAudio1.5", "clip" to at("t"), "tags" to "synth pop", "lyrics" to "[verse]\nhello", "seed" to 1, "bpm" to 96, "duration" to 30, "timesignature" to "4", "language" to "en", "keyscale" to "E minor", "generate_audio_codes" to true,
+            "cfg_scale" to 2, "temperature" to 0.85, "top_p" to 0.9, "top_k" to 0, "min_p" to 0, *said),
+        "q" to n("ConditioningZeroOut", "conditioning" to at("p")), "k" to sampler(model, more = arrayOf("steps" to 8)), "e" to n("VAEDecodeAudio", "samples" to at("k"), "vae" to at("v")),
+        "s" to n("SaveAudioAdvanced", "audio" to at("e"), "filename_prefix" to "audio/ComfyUI", "format" to "mp3", "format.quality" to "V0"), *more,
+    )
+
+    @Test fun acesTemplateIsASong() {
+        run(song())
+        val j = phone.sung.single()
+        assertEquals(MusicNode.TURBO, j.song.id)
+        assertEquals(listOf("synth pop", "[verse]\nhello", "en"), listOf(j.style, j.lyrics, j.language))
+        assertEquals(listOf(30, 96, 8, 7), listOf(j.seconds, j.bpm, j.steps, j.seed))
+        assertTrue(j.key.isNotBlank() && j.planner)
+        assertTrue(shown.getValue("s").getJSONArray("audio").getJSONObject(0).getString("filename").endsWith(".m4a"))
+        run(song(arrayOf("r" to n("LoraLoaderModelOnly", "model" to at("u"), "lora_name" to "song.safetensors", "strength_model" to 0.5)), "r"))
+        assertEquals(listOf(LoraUse("song.safetensors", 0.5)), phone.sung.last().loras)
+    }
+
+    /** ⚠ ComfyUI has one type for a picture and a clip's frames, one for every latent: what does not go together has to be said, by the node where it is. */
+    @Test fun whatDoesNotGoTogetherIsRefusedBeforeAnythingRuns() {
+        val loaders = arrayOf("u" to n("UNETLoader", "unet_name" to "krea2_turbo"), "t" to n("CLIPLoader", "clip_name" to "Qwen_Qwen3-VL-4B-Instruct-Q4_0.gguf", "type" to "krea2"), "v" to n("VAELoader", "vae_name" to "wan_2.1_vae.safetensors"),
+            "p" to n("CLIPTextEncode", "text" to "a", "clip" to at("t")), "q" to n("CLIPTextEncode", "text" to "", "clip" to at("t")))
+        val clip = "l" to n("EmptyHunyuanLatentVideo", "width" to 832, "height" to 480, "length" to 25, "batch_size" to 1)
+        val still = "l" to n("EmptyLatentImage", "width" to 1024, "height" to 1024, "batch_size" to 1)
+        refused(flow(*loaders, clip, "k" to sampler(), *ending(24))).let { assertEquals("k" to "model", it.node to it.input); assertNotNull(it.instead) }
+        refused(flow(*loaders, still, "k" to sampler(), *ending(24))).let { assertEquals("c" to "images", it.node to it.input) }
+        loaders[0] = "u" to n("UNETLoader", "unet_name" to ModelCatalog.WAN22.id)
+        loaders[1] = "t" to n("CLIPLoader", "clip_name" to "umt5_xxl_fp8_e4m3fn_scaled.safetensors", "type" to "wan")
+        refused(flow(*loaders, still, "k" to sampler(), "d" to n("VAEDecode", "samples" to at("k"), "vae" to at("v")), "s" to n("SaveImage", "images" to at("d"), "filename_prefix" to "x"))).let { assertEquals("latent_image", it.input) }
+        loaders[2] = "v" to n("VAELoader", "vae_name" to "wan2.2_vae.safetensors")
+        refused(flow(*loaders, clip, "k" to sampler(), "d" to n("VAEDecode", "samples" to at("k"), "vae" to at("v")), "s" to n("SaveImage", "images" to at("d"), "filename_prefix" to "x"))).let {
+            assertEquals("s" to "images", it.node to it.input)
+            assertTrue(it.instead!!.contains("CreateVideo"))
+        }
+        assertEquals("the 5B's clips are not decoded by the 14B's VAE", "d", refused(flow(*loaders, "v2" to n("VAELoader", "vae_name" to "taew2_1.safetensors"), clip, "k" to sampler(), "d" to n("VAEDecode", "samples" to at("k"), "vae" to at("v2")),
+            "c" to n("CreateVideo", "images" to at("d"), "fps" to 24), "s" to n("SaveVideo", "video" to at("c")))).node)
+        assertTrue(phone.clips.isEmpty() && phone.jobs.isEmpty())
+    }
+
+    /** ⭐ Every knob [ComfyClips.graph] turns is one the app's node has: a name misspelt there would be passed over. */
+    @Test fun theAppsNodesKnowEveryKnob() {
+        val p = Pix(8, 8, IntArray(64) { -1 })
+        val film = ClipFile("/v.mp4", 480, 832, 72, 24.0, true)
+        val unseen = setOf("x", "y", "w", "h", "keep_audio", MusicNode.LANGUAGE, MusicNode.MODEL, SdSampler.LORAS)
+        fun check(g: Graph, what: String) {
+            for (n in g.nodes) {
+                val t = NODE_TYPES.getValue(n.type)
+                for ((port, from) in n.inputs) {
+                    val i = t.inputs.firstOrNull { it.name == port } ?: throw AssertionError("$what: ${n.type} has no $port: ${t.inputs.map { it.name }}")
+                    assertEquals("$what: $port", i.type, NODE_TYPES.getValue(g.byId.getValue(from.node).type).outputs.first { it.name == from.port }.type)
+                }
+                assertEquals("$what: ${n.type}", emptySet<String>(), n.params.keys - t.widgets.map { it.name }.toSet() - unseen)
+                for ((k, v) in n.params) t.widgets.firstOrNull { it.name == k }?.options?.takeIf { it.isNotEmpty() && k != MusicNode.MODEL }?.let { assertTrue("$what: $k = $v, of $it", v in it) }
+            }
+        }
+        fun job(s: ModelSpec): ClipJob {
+            val fun_ = s.id == ModelCatalog.WAN22_FUN.id
+            val (seconds, frames) = if (fun_) "3" to 72 else ComfyClips.lengths(s).first()
+            return ClipJob(s, "a", "b", emptyList(), 832, 480, frames, seconds, 7, p.takeIf { s.id != ModelCatalog.MINIMAX_H3_REF.id && s.id != ModelCatalog.WAN21_NSFW13.id }, p.takeIf { s.id == ModelCatalog.MINIMAX_H3_REF.id }, film.takeIf { fun_ })
+        }
+        for (s in ModelCatalog.video) check(ComfyClips.graph(job(s)) { id, _ -> "/$id.png" }, s.id)
+        check(ComfyClips.graph(SongJob(phone.songs.single(), listOf(LoraUse("a", 1.0)), "pop", "la", 30, 96, "E minor", "en", true, 8, 7, true)), "song")
+    }
+}

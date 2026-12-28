@@ -1,0 +1,586 @@
+package com.abrah.nightmare.api
+
+import android.content.Context
+import android.util.Base64
+import com.abrah.nightmare.DeviceProbe
+import com.abrah.nightmare.DitEngine
+import com.abrah.nightmare.Graph
+import com.abrah.nightmare.GraphRun
+import com.abrah.nightmare.HarnessOps
+import com.abrah.nightmare.HexMossKnobs
+import com.abrah.nightmare.ImageStore
+import com.abrah.nightmare.MediaOutputNode
+import com.abrah.nightmare.ModelCatalog
+import com.abrah.nightmare.NodeType
+import com.abrah.nightmare.Outcome
+import com.abrah.nightmare.RunLock
+import com.abrah.nightmare.SdSampler
+import com.abrah.nightmare.Value
+import com.abrah.nightmare.applyDefaults
+import com.abrah.nightmare.canvas.RECIPES
+import com.abrah.nightmare.canvas.Workflow
+import com.abrah.nightmare.canvas.WorkflowFormatError
+import com.abrah.nightmare.canvas.WorkflowStore
+import com.abrah.nightmare.canvas.defaultWorkflow
+import com.abrah.nightmare.canvas.workflowFromJson
+import com.abrah.nightmare.skipEmptyPictures
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.runBlocking
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+
+/**
+ * ⭐⭐⭐ **The API's commands** (`docs/AGENT-API.md` §3) — one implementation for the HTTP shell
+ * ([NightmareApi]) and the in-app agent (`agent/AgentTools.kt`): the agent's tools ARE these.
+ *
+ * ⚠ [ops] decides whose picture store the results land in: the API brings its own, the agent
+ * the view model's, so what it makes can be kept to Results like a canvas render.
+ * ⚠ [holder] names who holds [RunLock] while a render runs ("api", "agent").
+ * ⚠ Blocking: call off the main thread.
+ */
+class ApiCore(internal val ctx: Context, val ops: HarnessOps, private val holder: String) {
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    /**
+     * ⚠ One per holder: the agent wrote into the API's, and the API's [KEEP_RUNS] prune deleted pictures the chat
+     * still showed. The agent's go with its chat (`AgentSession.clearFiles`).
+     */
+    val resultsDir = File(ctx.filesDir, if (holder == "api") "api/results" else "$holder/results")
+    private val uploadsDir = File(ctx.cacheDir, "api/uploads")
+    private val store get() = WorkflowStore(File(ctx.filesDir, "workflows"))
+    @Volatile private var runJob: Job? = null
+
+    /** ⭐ What became of each render ([ApiRuns]). The API's only: the chat shows its own as it goes. */
+    val runs: ApiRuns? = if (holder == "api") ApiRuns(File(ctx.filesDir, "api/runs"), { com.abrah.nightmare.CrashReport.endedSince(ctx, it) }) else null
+    /** The [event] of the render going on, for [said]. */
+    @Volatile private var watcher: ((String, JSONObject) -> Unit)? = null
+    @Volatile private var lastLog = ""
+    /** The threads of work nobody waits for ([start], [background]), for [stop]. */
+    private val detached = java.util.concurrent.ConcurrentHashMap.newKeySet<Thread>()
+
+    /** ⭐ The Local API's own canvas ([ApiCanvas]), as the flow id [API_CANVAS]. Null for the chat, which has the phone's. */
+    internal var ownCanvas: (() -> Workflow)? = null
+
+    fun models(): JSONObject {
+        val arr = JSONArray()
+        // ⭐ Wan too (Turbo, Fun Control): they are not checkpoints, but a flow names them all the same.
+        for (s in ModelCatalog.installed(ctx) + ModelCatalog.video.filter { it.installed(ctx) }) {
+            arr.put(
+                JSONObject()
+                    .put("id", s.id)
+                    .put("label", s.label)
+                    .put("family", s.family.name)
+                    .put("dit", s.isDit)
+                    .put("native", "${s.native.width}x${s.native.height}")
+                    .put("steps", s.steps).put("cfg", s.cfg).put("scheduler", s.scheduler)
+                    // ⭐ The same in ComfyUI's words: "scheduler" above is the app's own, which names the sampler.
+                    .apply { if (!com.abrah.nightmare.api.comfy.ComfyClips.isVideo(s)) com.abrah.nightmare.api.comfy.ComfySamplers.ofModel(s).let { (n, d) -> put("ksampler", JSONObject().put("sampler_name", n).put("scheduler", d)) } }
+                    .put("features", JSONArray(s.featureSet.sorted()))
+                    // ⭐ Whether it renders with LoRAs, and the `base` a LoRA of `list_loras` has to have for it (null = no such filter).
+                    .put("takes_loras", takesLoras(s))
+                    .put("lora_base", com.abrah.nightmare.LoraLibrary.Base.of(s)?.label?.takeIf { takesLoras(s) } ?: JSONObject.NULL),
+            )
+        }
+        return JSONObject().put("models", arr)
+    }
+
+    fun flows(): JSONObject {
+        val caps = DeviceProbe.caps()
+        val recipes = JSONArray()
+        for (r in RECIPES) {
+            recipes.put(
+                JSONObject()
+                    .put("id", r.id)
+                    .put("label", r.label)
+                    .put("about", r.about)
+                    .put("uses_checkpoint", r.usesCheckpoint && !r.comfy)
+                    .put("families", r.families?.let { f -> JSONArray(f.map { it.name }) } ?: JSONObject.NULL)
+                    .put("runs_here", r.runsOnDevice(caps))
+                    // ⭐ Whose nodes it is built of, and whether another flow here does the same with ComfyUI's.
+                    .put("nodes", if (r.comfy) "comfyui" else "nightmare").put("legacy", r.legacy),
+            )
+        }
+        val saved = JSONArray(listOf("current") + listOfNotNull(API_CANVAS.takeIf { ownCanvas != null }) + store.saved().map { "saved:" + it.name })
+        return JSONObject().put("recipes", recipes).put("saved", saved)
+    }
+
+    /** A flow by its `/flows` id. */
+    fun workflowFor(id: String): Workflow = when {
+        id == "current" -> runCatching { store.load("current")?.workflow }.getOrNull() ?: defaultWorkflow()
+        id == API_CANVAS && ownCanvas != null -> ownCanvas!!()
+        id.startsWith("saved:") -> try {
+            // ⚠ The name is a path on disk: the same rule as save and rename, or `saved:../../…` reads any .json.
+            store.validName(id.removePrefix("saved:"))?.let { throw ApiError(400, "bad flow name: $it") }
+            store.load(id.removePrefix("saved:"))?.workflow ?: throw ApiError(404, "no saved flow \"${id.removePrefix("saved:")}\"")
+        } catch (e: WorkflowFormatError) {
+            throw ApiError(400, "that saved flow cannot be read: ${e.message}")
+        }
+        else -> RECIPES.firstOrNull { it.id == id }?.build?.invoke()
+            ?: throw ApiError(404, "no flow \"$id\". List_flows / GET /flows names them")
+    }
+
+    fun flowSchema(id: String): JSONObject = schemaOf(id, workflowFor(id), ops.nodeTypes())
+
+    /** ⭐ A flow's nodes with every widget's schema — `/flows/<id>` and the agent's `get_canvas`. */
+    fun schemaOf(id: String, wf: Workflow, types: Map<String, NodeType>): JSONObject {
+        val nodes = JSONArray()
+        // ⭐ As a run takes it: a kept 7 steps is told as the 8 that run (GitHub #222).
+        for (n in HexMossKnobs.settled(wf.graph).nodes) {
+            val t = types[n.type]
+            nodes.put(
+                JSONObject()
+                    .put("id", n.id)
+                    .put("type", n.type)
+                    .put("inputs", JSONObject(n.inputs.mapValues { it.value.node }))
+                    // ⭐ Never a knob nothing reads (MOSS on the 8 Gen 1, [HexMossKnobs]): the caller would set it and trust it.
+                    .put("params", JSONObject(HexMossKnobs.told(t?.let { applyDefaults(it.widgets, n) } ?: n.params,
+                        HexMossKnobs.on(n) || HexMossKnobs.negativeUnread(wf.graph, n.id))))
+                    .put("widgets", JSONArray(HexMossKnobs.offered(wf.graph, n, t?.widgets.orEmpty()).map { w ->
+                        // ⚠ The range the API takes, so a frame's says it may hang off the photo (an outpaint).
+                        val (lo, hi) = apiRange(t!!, w)
+                        JSONObject().put("name", w.name).put("type", w.type)
+                            .put("default", w.default ?: JSONObject.NULL)
+                            .put("min", lo ?: JSONObject.NULL).put("max", hi ?: JSONObject.NULL)
+                            .put("options", w.options?.let { JSONArray(it) } ?: JSONObject.NULL)
+                    })),
+            )
+        }
+        return JSONObject().put("id", id).put("nodes", nodes)
+    }
+
+    fun cancel(): JSONObject {
+        val job = runJob ?: return JSONObject().put("cancelled", false)
+        val run = runs?.current
+        abortRender()
+        job.cancel()
+        return JSONObject().put("cancelled", true).apply { run?.let { put("run", it) } }
+    }
+
+    /** ⚠ Both, as the canvas's Cancel: an 8 Gen 1's first MOSS launch copies 12 GB for minutes with no stream open to cut. */
+    internal fun abortRender() {
+        com.abrah.nightmare.Backend.abortInFlight()
+        com.abrah.nightmare.HexAnima.cancelConversion()
+    }
+
+    /** A request checked and applied, ready to render — everything that can be a 4xx happened. */
+    class Prepared internal constructor(
+        val runId: String, val workflow: Workflow, val flow: String? = null, val prompt: String? = null,
+        /** False: the picture is only handed back ([RunResult.images]), no file is written for it ([prepareOwn]). */
+        internal val saves: Boolean = true,
+    )
+
+    /**
+     * ⭐ A graph the app's own code made ([com.abrah.nightmare.api.comfy.PhoneComfy]), checked as [prepare]'s is before its run. ⚠ Never
+     * for a graph a caller wrote: its params may name any file of this app.
+     */
+    internal fun prepareOwn(graph: Graph): Prepared {
+        var g = graph
+        for (n in g.nodes) n.params["model"]?.let { ModelCatalog.hereInstead(ctx, it) }?.let { g = g.withParam(n.id, "model", it) }
+        modelsMissing(g, ops.nodeTypes())?.let { throw ApiError(409, it) }
+        return Prepared("r" + System.currentTimeMillis().toString(36), Workflow(HexMossKnobs.settled(g), positions = emptyMap()), saves = false)
+    }
+
+    /**
+     * ⭐ [req] resolved, overridden and checked ([applyOverrides], the installed models, an
+     * empty picture that cannot be skipped). Throws [ApiError]. [inputPath] maps a previous
+     * result's url (`/results/<run>/<file>`) for the agent's `input_images`.
+     */
+    fun prepare(req: RunRequest, inputPaths: Map<String, String> = emptyMap()): Prepared {
+        val types = ops.nodeTypes()
+        val base = if (req.graph != null) {
+            try {
+                workflowFromJson(req.graph).workflow
+            } catch (e: Exception) {
+                throw ApiError(400, "graph: ${e.message}")
+            }
+        } else workflowFor(req.flow!!)
+        val spec = req.model?.let { ModelCatalog.hereInstead(ctx, it) ?: it }?.let { id ->
+            ModelCatalog.byId(id)?.takeIf { it.installed(ctx) }
+                ?: throw ApiError(409, "model \"$id\" is not installed. List_models / GET /models lists what is")
+        }
+        val runId = "r" + System.currentTimeMillis().toString(36)
+        // ⚠ Uploads land before the checks below: a refusal deletes them, or a client retrying fills the cache.
+        try {
+            var graph = applyOverrides(base.graph, types, req, spec) { node, b64 -> upload(runId, node, b64) }
+            for ((node, url) in inputPaths) {
+                val n = graph.byId[node] ?: throw ApiError(400, "input_images: no node \"$node\" in this flow")
+                if (!com.abrah.nightmare.picksPicture(n.type)) throw ApiError(400, "input_images: \"$node\" is not an image node")
+                graph = graph.withParam(node, "uri", resultFileOf(url).absolutePath)
+            }
+            // ⭐ Audit A07-1: no param may name a file on the phone, but what the stored flow holds and this request's own.
+            val mine = listOf(File(uploadsDir, runId), resultsDir).map { it.canonicalPath + File.separator }
+            refuseForeignFiles(graph, base.graph.takeIf { req.graph == null }) { v ->
+                !v.startsWith("content://") && runCatching { File(v).canonicalPath }.getOrNull()?.let { p -> mine.any { p.startsWith(it) } } == true
+            }
+            graph = frameShaped(graph, types, req, ::photoSize)
+            // ⭐ As the canvas does before a Run ([ModelCatalog.hereInstead]).
+            for (n in graph.nodes) n.params["model"]?.let { ModelCatalog.hereInstead(ctx, it) }?.let { graph = graph.withParam(n.id, "model", it) }
+            modelsMissing(graph, types)?.let { throw ApiError(409, it) }
+            val prompt = graph.nodes.firstOrNull { it.type == com.abrah.nightmare.PromptNode.name }?.params?.get("prompt")?.takeIf { it.isNotBlank() }
+            return Prepared(runId, base.copy(graph = HexMossKnobs.settled(graph)), req.flow, prompt)
+        } catch (e: Throwable) {
+            File(uploadsDir, runId).deleteRecursively()
+            throw e
+        }
+    }
+
+    /** The size of a picture node's file, for [frameShaped]; null when it is no picture. */
+    internal fun photoSize(uri: String): Pair<Int, Int>? {
+        val o = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        android.graphics.BitmapFactory.decodeFile(uri.removePrefix("file://"), o)
+        return (o.outWidth to o.outHeight).takeIf { o.outWidth > 0 && o.outHeight > 0 }
+    }
+
+    /** What a render made: the answer (as the HTTP API says it) and the pictures, by node. */
+    class RunResult(val answer: JSONObject, val images: List<Pair<String, String>>, val workflow: Workflow, /** The clip or song it made last. */ val clip: Value.Video? = null)
+
+    /**
+     * ⭐⭐ Render [p]. [event] gets the run log as it happens (`node`, `done_node`, `progress`,
+     * `log`, `warn` — the HTTP API's server-sent events). ⚠ 409 while anything else renders.
+     */
+    fun run(p: Prepared, event: (String, JSONObject) -> Unit = { _, _ -> }): RunResult {
+        acquire(p)
+        return render(p, event)
+    }
+
+    /** ⚠ 409 while anything else renders. ⭐ When that is the API's own, the refusal names it: the caller may be looking for that very run. */
+    private fun acquire(p: Prepared) {
+        if (RunLock.tryAcquire(holder)) {
+            // ⚠ At once: the next request may be refused before the render's thread has run a line, and has to be told which it is.
+            runs?.begin(p.runId, ApiRuns.RENDER, p.flow, p.prompt)
+            return
+        }
+        File(uploadsDir, p.runId).deleteRecursively()
+        val busy = runs?.takeIf { RunLock.heldBy == holder }?.current
+        throw ApiError(409, when {
+            RunLock.heldBy == "canvas" -> "the app is rendering. Try again when it finishes"
+            RunLock.heldBy == com.abrah.nightmare.api.comfy.PhoneComfy.HOLDER -> "a ComfyUI workflow is rendering (GET /queue shows it). Try again when it finishes"
+            RunLock.heldBy == null && RunLock.next != null -> "a ComfyUI workflow is next (GET /queue shows it). Try again when it finishes"
+            busy != null -> "already rendering (${RunLock.heldBy}): run $busy, ${runs!!.brief(busy)}. If that is your picture, do not send it again: GET /runs/$busy?wait=60 follows it"
+            else -> "already rendering (${RunLock.heldBy})"
+        }, busy?.let { JSONObject().put("run", it).put("status", "/runs/$it") })
+    }
+
+    /**
+     * ⭐⭐ [p] rendered with nobody waiting (`"wait"`): its id, at once, and [runs] says the rest. ⚠ The refusals of [run] come
+     * from here too, a 409 among them: the lock is taken before this returns, so an id is never one that will not run.
+     */
+    fun start(p: Prepared): String {
+        acquire(p)
+        val begun = java.util.concurrent.CountDownLatch(1)
+        try {
+            detach("nm-api-run") {
+                // ⚠ What went wrong is in the record by then ([render]).
+                try { render(p) { name, _ -> if (name == "start") begun.countDown() } } catch (e: Throwable) {
+                    android.util.Log.w("NmApi", "run ${p.runId} broke: ${e.javaClass.simpleName} ${e.message}")
+                } finally { begun.countDown() }
+            }
+        } catch (e: Throwable) {
+            RunLock.release(holder)
+            runs?.end(p.runId, JSONObject().put("error", e.message ?: e.javaClass.simpleName))
+            throw e
+        }
+        // ⚠ So a stop that comes right after the answer finds a render to stop.
+        begun.await(5, java.util.concurrent.TimeUnit.SECONDS)
+        return p.runId
+    }
+
+    /** ⭐ Other long work with nobody waiting (a LoRA download): its id in [runs]. */
+    fun background(what: String, work: ((String, JSONObject) -> Unit) -> JSONObject): String {
+        val book = runs ?: throw ApiError(500, "no record of runs here")
+        val id = "d" + System.currentTimeMillis().toString(36)
+        book.begin(id, ApiRuns.DOWNLOAD, null, what)
+        detach("nm-api-work") {
+            book.end(id, try {
+                work { name, data -> book.note(id, name, data) }
+            } catch (e: Throwable) {
+                JSONObject().put("error", e.message ?: e.javaClass.simpleName)
+            })
+        }
+        return id
+    }
+
+    private fun detach(name: String, work: () -> Unit) {
+        val t = Thread({
+            try { work() } finally { detached.remove(Thread.currentThread()) }
+        }, name).apply { isDaemon = true }
+        detached += t
+        try { t.start() } catch (e: Throwable) { detached.remove(t); throw e }
+    }
+
+    /** ⭐ The API is being switched off: what runs with nobody waiting stops as what somebody waits for does ([awaitRun]). */
+    fun stop() { detached.forEach { it.interrupt() } }
+
+    /** ⭐ A line the app writes to its log while it works (which engine it starts, what it could not do whole): the run's too. */
+    fun said(text: String) {
+        val tell = watcher ?: return
+        val line = ApiRuns.withoutPaths(text).trim()
+        // ⚠ A node's own line comes here too, right after its `log` event.
+        if (line.isNotEmpty() && line != lastLog) tell("stage", JSONObject().put("text", line))
+    }
+
+    /** [p] rendered, the lock already [acquire]d; let go here. */
+    private fun render(p: Prepared, tell: (String, JSONObject) -> Unit): RunResult {
+        val event: (String, JSONObject) -> Unit = { name, data ->
+            if (name == "log") lastLog = ApiRuns.withoutPaths(data.optString("text")).trim()
+            runs?.note(p.runId, name, data)
+            tell(name, data)
+        }
+        var ended: JSONObject? = null
+        try {
+            lastLog = ""
+            watcher = event
+            val warnings = JSONArray()
+            val graph = p.workflow.graph
+            // ⚠ Lazy, started by [awaitRun]: a stop ([cancelRunning]) that lands any time after the lock finds a job to cancel.
+            val job = scope.async(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+                // ⚠ local-api-1: the launch before the render loads a model for 5 to 60 s (minutes for a first 8 Gen 1 MOSS
+                // copy), and the API's phone usually has its screen off. The render's own lock came only after it.
+                com.abrah.nightmare.RunWakeLock.begin(ctx)
+                com.abrah.nightmare.BackendIdle.begin()
+                try {
+                    if (!ops.ensureBackendFor(graph)) return@async null
+                    // ⭐ Where it runs and whether the model fits whole: "streamed, 3 GiB at a time" is why a render is slow.
+                    com.abrah.nightmare.BackendProcess.launched?.takeIf { com.abrah.nightmare.BackendProcess.launchedKey != null }
+                        ?.let { said("running on the ${it.where}: ${it.memory.joinToString("; ")}") }
+                    ops.runWorkflow(
+                        p.workflow,
+                        onStart = { id, type -> event("node", JSONObject().put("node", id).put("type", type)) },
+                        onNode = { n ->
+                            event("done_node", JSONObject().put("node", n.id).put("outcome", n.outcome.name.lowercase())
+                                .put("ms", n.ms).put("detail", n.detail))
+                        },
+                        onProgress = eachStepOnce { id, step, total ->
+                            event("progress", JSONObject().put("node", id).put("step", step).put("total", total))
+                        },
+                        onLog = { id, text -> event("log", JSONObject().put("node", id).put("text", text)) },
+                        onWarn = { id, text ->
+                            warnings.put(text)
+                            event("warn", JSONObject().put("node", id).put("text", text))
+                        },
+                    )
+                } finally {
+                    try { com.abrah.nightmare.BackendIdle.end() } finally { com.abrah.nightmare.RunWakeLock.end() }
+                }
+            }
+            runJob = job
+            rendering = this
+            event("start", JSONObject().put("run", p.runId))
+            val outcome = awaitRun(job, ::abortRender)
+            val answer = JSONObject().put("run", p.runId)
+            var images = emptyList<Pair<String, String>>()
+            var clip: Value.Video? = null
+            when (outcome) {
+                null -> answer.put("error", "the backend did not start for this flow")
+                "cancelled" -> answer.put("error", "cancelled")
+                is GraphRun -> {
+                    answer.put("ms", outcome.totalMs).put("warnings", warnings)
+                    outcome.error?.let { answer.put("error", it) }
+                    outcome.waiting?.let { (node, why) -> answer.put("error", "$node: $why") }
+                    val (json, imgs) = if (p.saves) saveResults(p.runId, graph, outcome) else JSONArray() to lastPicture(outcome)
+                    answer.put("results", json)
+                    images = imgs
+                    clip = outcome.runs.asReversed().firstNotNullOfOrNull { run -> outcome.outputs[run.id] as? Value.Video }
+                    answer.put("failed", JSONArray(outcome.runs.filter { it.outcome == Outcome.FAILED }.map { it.id }))
+                }
+            }
+            ended = answer
+            return RunResult(answer, images, p.workflow, clip)
+        } catch (e: Throwable) {
+            ended = JSONObject().put("error", e.message ?: e.javaClass.simpleName)
+            throw e
+        } finally {
+            watcher = null
+            rendering = null
+            runJob = null
+            RunLock.release(holder)
+            File(uploadsDir, p.runId).deleteRecursively()
+            // ⚠ Last, with the lock free: a caller told that this run is over may send the next at once.
+            ended?.let { runs?.end(p.runId, it) }
+        }
+    }
+
+    /**
+     * ⭐ Audit A07-3: the render's answer, or "cancelled". ⚠ Switching the API off interrupts the thread that waits here
+     * ([MiniHttp.stop]) and the render went on in its own scope, with the run lock free and nothing left to stop it. An
+     * interrupt now stops the render ([abort], cancel) and waits for its end, so the caller's `finally` frees the lock then.
+     */
+    internal fun awaitRun(job: kotlinx.coroutines.Deferred<Any?>, abort: () -> Unit): Any? = try {
+        runBlocking { try { job.await() } catch (e: kotlinx.coroutines.CancellationException) { "cancelled" } }
+    } catch (e: InterruptedException) {
+        abort()
+        job.cancel()
+        runBlocking { job.join() }
+        "cancelled"
+    }
+
+    /** ⭐ What `HarnessViewModel.modelsPresentOrAsk` checks, said as a sentence. */
+    private fun modelsMissing(graph: Graph, types: Map<String, NodeType>): String? {
+        for (n in graph.nodes) {
+            val t = types[n.type] as? SdSampler ?: continue
+            val id = applyDefaults(t.widgets, n)["model"].orEmpty()
+            val spec = ModelCatalog.byId(id)
+            if (spec == null || !spec.installed(ctx)) return "node \"${n.id}\" needs model \"$id\", which is not installed"
+            if (spec.isDit && !DitEngine.isInstalled(ctx)) return "${spec.label} needs the DiT engine. Download it in the app first"
+            if (com.abrah.nightmare.SnapRef.wired(t.family, t.inpaint, n) && !com.abrah.nightmare.SnapRef.isInstalledFor(ctx, t.family, t.inpaint, n)) {
+                return "node \"${n.id}\" reads a picture with ${com.abrah.nightmare.SnapRef.LABEL}, which is not installed. Run the flow once in the app to download it, or unwire its reference"
+            }
+        }
+        // ⭐ Wan names no `model` param: its node is its model, as in `modelsPresentOrAsk`.
+        for (n in graph.nodes) {
+            val spec = com.abrah.nightmare.npu.WanVideoNode.specOf(n) ?: continue
+            if (!spec.installed(ctx)) return "node \"${n.id}\" needs ${spec.label} (\"${spec.id}\"), which is not installed"
+            if (!DitEngine.isInstalled(ctx)) return "${spec.label} needs the DiT engine. Download it in the app first"
+            if (n.type != com.abrah.nightmare.npu.WanFunNode.name) continue
+            val p = com.abrah.nightmare.npu.WanFunNode.effectiveParams(n)
+            val pose = com.abrah.nightmare.npu.WanFun.Mode.of(p[com.abrah.nightmare.npu.WanVideoNode.MOTION_MODE]) == com.abrah.nightmare.npu.WanFun.Mode.POSE
+            // ⭐ MoveNet finds the person for Pose, the follow crop and the lined-up picture; DWPose draws Pose.
+            val tracking = pose || p[com.abrah.nightmare.npu.WanFun.FOLLOW] != "false" || p[com.abrah.nightmare.npu.WanFun.ALIGN] != "false"
+            if (tracking && !com.abrah.nightmare.pose.PoseDetector.isInstalled(ctx)) {
+                return "node \"${n.id}\" finds the person with the Pose Detector, which is not installed. Download it in the app (Models, Tools), or set motion_mode to as_is and follow and align to false"
+            }
+            if (pose && !com.abrah.nightmare.pose.WholeBodyPose.isInstalled(ctx)) {
+                return "node \"${n.id}\" draws poses with ${com.abrah.nightmare.pose.WholeBodyPose.LABEL}, which is not installed. Download it in the app (Models, Tools) or set motion_mode to as_is"
+            }
+        }
+        // ⭐ Fix faces / Fix hands: the app asks for the detector with a popup; a caller is told ([PartDetector]).
+        graph.nodes.firstOrNull { n -> (types[n.type] as? com.abrah.nightmare.SdSampler)?.detailWanted(n) == true }?.let { n ->
+            if (!com.abrah.nightmare.detail.PartDetector.isInstalled(ctx)) {
+                return "node \"${n.id}\" has fix_faces or fix_hands on, and the face and hand detector is not installed. Download it in the app (Models, Tools) or turn them off"
+            }
+        }
+        graph.nodes.firstOrNull { com.abrah.nightmare.picksVideo(it.type) && it.params["uri"].isNullOrBlank() }?.let {
+            return "video node \"${it.id}\" has no video. Send one in \"videos\""
+        }
+        // ⚠ An empty picture node the run cannot skip ([skipEmptyPictures]) would fail; say it now.
+        val (left, _) = skipEmptyPictures(graph)
+        left.nodes.firstOrNull { com.abrah.nightmare.picksPicture(it.type) && it.params["uri"].isNullOrBlank() }?.let {
+            return "image node \"${it.id}\" has no picture. Send one"
+        }
+        return null
+    }
+
+    internal fun upload(runId: String, node: String, b64: String): String {
+        val bytes = try {
+            Base64.decode(b64.substringAfter("base64,"), Base64.DEFAULT)
+        } catch (e: IllegalArgumentException) {
+            throw ApiError(400, "images.$node is not base64")
+        }
+        val dir = File(uploadsDir, runId).apply { mkdirs() }
+        return File(dir, fileStem(node) + ".bin").apply { writeBytes(bytes) }.absolutePath
+    }
+
+    /** What [upload] kept for [runId] goes. */
+    internal fun dropUploads(runId: String) { File(uploadsDir, runId).deleteRecursively() }
+
+    private fun lastPicture(r: GraphRun): List<Pair<String, String>> =
+        r.runs.asReversed().firstNotNullOfOrNull { run -> (r.outputs[run.id] as? Value.Image)?.let { listOf(run.id to it.id) } }.orEmpty()
+
+    /**
+     * ⭐ The pictures and clips the flow's OUTPUT nodes hold, written to `results/<run>/`
+     * (the picture store keeps twelve, so a later run would evict them). A flow with no
+     * output node gives its last picture. ⚠ The newest [KEEP_RUNS] runs are kept.
+     */
+    private fun saveResults(runId: String, graph: Graph, r: GraphRun): Pair<JSONArray, List<Pair<String, String>>> {
+        val dir = File(resultsDir, runId).apply { mkdirs() }
+        val picked = graph.nodes.filter { com.abrah.nightmare.showsOutcome(it.type) }
+            .flatMap { n -> val v = r.outputs[n.id]; (if (v is Value.Comfy) listOfNotNull(v.seen) + v.also else listOfNotNull(v)).map { n.id to it } }
+            .ifEmpty {
+                r.runs.asReversed().firstNotNullOfOrNull { run -> (r.outputs[run.id] as? Value.Image)?.let { listOf(run.id to it) } }.orEmpty()
+            }
+        val out = JSONArray()
+        val images = mutableListOf<Pair<String, String>>()
+        // ⭐ ComfyUI's Save Image gives a batch: `save.png`, `save-2.png`…
+        val seen = HashMap<String, Int>()
+        for ((node, v) in picked) {
+            val nth = seen.merge(node, 1, Int::plus)!!
+            when (v) {
+                is Value.Video -> {
+                    val f = File(dir, fileStem(node) + ".mp4")
+                    File(v.path).copyTo(f, overwrite = true)
+                    out.put(JSONObject().put("node", node).put("kind", "video").put("w", v.w).put("h", v.h)
+                        .put("url", "/results/$runId/${f.name}"))
+                }
+                else -> {
+                    val img = v as? Value.Image ?: continue
+                    val bmp = ops.images.get(img.id) ?: continue
+                    val f = File(dir, fileStem(node) + (if (nth > 1) "-$nth" else "") + ".png").apply { writeBytes(ImageStore.encodePng(bmp)) }
+                    images += node to img.id
+                    out.put(JSONObject().put("node", node).put("kind", "image").put("w", img.w).put("h", img.h)
+                        .put("url", "/results/$runId/${f.name}"))
+                }
+            }
+        }
+        resultsDir.listFiles().orEmpty().sortedByDescending { it.lastModified() }.drop(KEEP_RUNS).forEach { it.deleteRecursively() }
+        return out to images
+    }
+
+    /** ⭐ A result's file by its url, `/results/<run>/<file>`. */
+    fun resultFileOf(url: String): File {
+        val parts = url.trim('/').split('/')
+        if (parts.size != 3 || parts[0] != "results") throw ApiError(400, "not a result url: $url")
+        return resultFile(parts[1], parts[2])
+    }
+
+    fun resultFile(runId: String, file: String): File {
+        // ⚠ Plain names only: no `..`, no separators — it is a path on disk.
+        if (!runId.matches(Regex("[a-z0-9]+")) || !file.matches(Regex("[A-Za-z0-9_.-]+")) || file.contains("..")) {
+            throw ApiError(400, "bad result name")
+        }
+        val f = File(File(resultsDir, runId), file)
+        if (!f.isFile) throw ApiError(404, "no such result")
+        return f
+    }
+
+    companion object {
+        const val KEEP_RUNS = 20
+
+        /** ⭐ The `/flows` id of the Local API's own canvas. ⚠ Never the id of a recipe. */
+        const val API_CANVAS = "api"
+
+        /**
+         * ⚠ The render's own rule (`SdSampler.withPromptLoras`, `WanVideoNode.runClip`): a DiT takes them, a Swap export when
+         * it kept the feature; a background remover, Motion transfer and Wan Turbo on the 8 Gen 1 never do.
+         */
+        internal fun takesLoras(s: com.abrah.nightmare.ModelSpec): Boolean = when {
+            s.matte || s == ModelCatalog.WAN22_FUN -> false
+            s == ModelCatalog.WAN22 -> !com.abrah.nightmare.npu.WanVideoNode.onGen1()
+            else -> s.isDit || com.abrah.nightmare.ModelFeatures.LORA in s.featureSet
+        }
+
+        /**
+         * ⭐ [tell], for a step it was not just told of. ⚠ The engine reports about five times a second, the same step each time, and
+         * a step of a big DiT takes 10 to 30 s: a reader of the stream got a hundred equal events a step (Xiaomi 15, 2026-12-26).
+         * That the render lives is what the ten-second line says ([NightmareApi.BEAT_MS]).
+         */
+        internal fun eachStepOnce(tell: (String, Int, Int) -> Unit): (String, Int, Int) -> Unit {
+            var last: Triple<String, Int, Int>? = null
+            return { id, step, total ->
+                val now = Triple(id, step, total)
+                if (now != last) { last = now; tell(id, step, total) }
+            }
+        }
+
+        /** The core whose render holds [RunLock], for [cancelRunning]. */
+        @Volatile private var rendering: ApiCore? = null
+
+        /**
+         * ⭐ Review concurrency-3: [cancel] for whichever core is rendering, for the notification's Stop and exit. ⚠ Cutting
+         * the open stream alone is not a stop: while the model loads there is none to cut and the render then started, and
+         * an A1111 batch went on to its next picture.
+         */
+        fun cancelRunning() { rendering?.cancel() }
+
+        /**
+         * ⭐⚠ A node id as a file name. Ids come from the caller's graph (or a shared flow the agent opens): `../x`
+         * wrote outside the run's folder. Anything but `[A-Za-z0-9_-]` becomes `_`; [resultFile]'s rule accepts it.
+         */
+        fun fileStem(node: String): String =
+            node.replace(Regex("[^A-Za-z0-9_-]"), "_").take(64).ifEmpty { "node" }
+    }
+}

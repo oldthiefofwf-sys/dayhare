@@ -1,0 +1,198 @@
+{
+ "34": {
+  "class_type": "DualCLIPLoader",
+  "inputs": {
+   "clip_name1": "clip_l.safetensors",
+   "clip_name2": "t5xxl_fp16.safetensors",
+   "type": "flux",
+   "device": "default"
+  },
+  "_meta": {
+   "title": "DualCLIPLoader"
+  }
+ },
+ "31": {
+  "class_type": "UNETLoader",
+  "inputs": {
+   "unet_name": "flux1-fill-dev.safetensors",
+   "weight_dtype": "default"
+  },
+  "_meta": {
+   "title": "UNETLoader"
+  }
+ },
+ "23": {
+  "class_type": "CLIPTextEncode",
+  "inputs": {
+   "text": "beautiful scenery",
+   "clip": [
+    "34",
+    0
+   ]
+  },
+  "_meta": {
+   "title": "CLIP Text Encode (Positive Prompt)"
+  }
+ },
+ "32": {
+  "class_type": "VAELoader",
+  "inputs": {
+   "vae_name": "ae.safetensors"
+  },
+  "_meta": {
+   "title": "VAELoader"
+  }
+ },
+ "46": {
+  "class_type": "ConditioningZeroOut",
+  "inputs": {
+   "conditioning": [
+    "23",
+    0
+   ]
+  },
+  "_meta": {
+   "title": "ConditioningZeroOut"
+  }
+ },
+ "26": {
+  "class_type": "FluxGuidance",
+  "inputs": {
+   "guidance": 30,
+   "conditioning": [
+    "23",
+    0
+   ]
+  },
+  "_meta": {
+   "title": "FluxGuidance"
+  }
+ },
+ "39": {
+  "class_type": "DifferentialDiffusion",
+  "inputs": {
+   "strength": 1,
+   "model": [
+    "31",
+    0
+   ]
+  },
+  "_meta": {
+   "title": "DifferentialDiffusion"
+  }
+ },
+ "44": {
+  "class_type": "ImagePadForOutpaint",
+  "inputs": {
+   "left": 400,
+   "top": 0,
+   "right": 400,
+   "bottom": 400,
+   "feathering": 24,
+   "image": [
+    "17",
+    0
+   ]
+  },
+  "_meta": {
+   "title": "ImagePadForOutpaint"
+  }
+ },
+ "8": {
+  "class_type": "VAEDecode",
+  "inputs": {
+   "samples": [
+    "3",
+    0
+   ],
+   "vae": [
+    "32",
+    0
+   ]
+  },
+  "_meta": {
+   "title": "VAEDecode"
+  }
+ },
+ "38": {
+  "class_type": "InpaintModelConditioning",
+  "inputs": {
+   "noise_mask": false,
+   "positive": [
+    "26",
+    0
+   ],
+   "negative": [
+    "46",
+    0
+   ],
+   "vae": [
+    "32",
+    0
+   ],
+   "pixels": [
+    "44",
+    0
+   ],
+   "mask": [
+    "44",
+    1
+   ]
+  },
+  "_meta": {
+   "title": "InpaintModelConditioning"
+  }
+ },
+ "3": {
+  "class_type": "KSampler",
+  "inputs": {
+   "seed": 164211176398261,
+   "steps": 20,
+   "cfg": 1,
+   "sampler_name": "euler",
+   "scheduler": "normal",
+   "denoise": 1,
+   "model": [
+    "39",
+    0
+   ],
+   "positive": [
+    "38",
+    0
+   ],
+   "negative": [
+    "38",
+    1
+   ],
+   "latent_image": [
+    "38",
+    2
+   ]
+  },
+  "_meta": {
+   "title": "KSampler"
+  }
+ },
+ "9": {
+  "class_type": "SaveImage",
+  "inputs": {
+   "filename_prefix": "ComfyUI",
+   "images": [
+    "8",
+    0
+   ]
+  },
+  "_meta": {
+   "title": "SaveImage"
+  }
+ },
+ "17": {
+  "class_type": "LoadImage",
+  "inputs": {
+   "image": "flux_fill_outpaint_example_input_image.png"
+  },
+  "_meta": {
+   "title": "LoadImage"
+  }
+ }
+}

@@ -1,0 +1,1249 @@
+package com.abrah.nightmare.ui
+
+import com.abrah.nightmare.canvas.Refusal
+import com.abrah.nightmare.ui.StudioButton
+import com.abrah.nightmare.ui.StudioOutlinedButton
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.abrah.nightmare.Family
+import com.abrah.nightmare.ModelCatalog
+import com.abrah.nightmare.ModelFeatures
+import com.abrah.nightmare.ModelSpec
+import com.abrah.nightmare.R
+
+// ============================================================================
+// ⭐⭐⭐ The Models browser — the user's concept art, 2026-10-05.
+//
+// Capability chips replaced the swipeable family tabs; a search box and a
+// Family menu sit under them; the list is "Installed" first, then "Available",
+// then "Not for this phone" collapsed at the bottom (the user: *"put all
+// unsupported models in its own section so user only sees whats supported"*).
+// A family opens its own page. The pure half (what is shown, in which section)
+// is here and tested in `ModelBrowserTest`; the composables draw it.
+// ============================================================================
+
+/** ⭐ The chips at the top of Models. */
+enum class ModelKind { ALL, LORA, GENERATE, EDIT, INPAINT, VIDEO, UPSCALE, FACES, MUSIC, MRJ, TOOLS }
+
+/** ⭐ A family page's sub-chips; only the non-empty ones are drawn. */
+enum class SubKind { ALL, BASE, INPAINT, COMMUNITY, IMPORTED }
+
+/**
+ * ⭐ A DEDICATED inpainting checkpoint — the 9-channel ones and an npuforge
+ * Swap conversion with Inpaint ticked. ⚠ Not "can inpaint": nearly every family
+ * can (by blend), so a chip on that would list everything.
+ */
+fun ModelSpec.isInpaintModel(): Boolean = when (family) {
+    // ⭐ A Swap conversion says so itself ([ModelFeatures]) — never its name, which the user may change.
+    Family.SD15_SWAP, Family.SDXL_SWAP -> ModelFeatures.INPAINT in featureSet
+    else -> fill || backendType == ModelCatalog.SD15_NPU_INPAINT ||
+        id.contains("inpaint", ignoreCase = true) ||
+        label.contains("inpaint", ignoreCase = true)
+}
+
+/** ⭐ Whether a CHECKPOINT row belongs under [kind]. Video/Upscale/Faces/Tools hold no checkpoints. */
+fun matchesKind(spec: ModelSpec, kind: ModelKind): Boolean = when (kind) {
+    ModelKind.ALL, ModelKind.GENERATE -> true
+    ModelKind.EDIT -> spec.family.edit
+    ModelKind.INPAINT -> spec.isInpaintModel()
+    ModelKind.LORA, ModelKind.VIDEO, ModelKind.UPSCALE, ModelKind.FACES, ModelKind.MUSIC, ModelKind.MRJ, ModelKind.TOOLS -> false
+}
+
+fun matchesSub(spec: ModelSpec, sub: SubKind): Boolean = when (sub) {
+    SubKind.ALL -> true
+    SubKind.BASE -> !spec.isInpaintModel() && !spec.isCustom && !spec.community
+    SubKind.INPAINT -> spec.isInpaintModel()
+    SubKind.COMMUNITY -> spec.community
+    SubKind.IMPORTED -> spec.isCustom
+}
+
+/** ⭐ What a checkpoint is, for the search: its family, what it does, whose it is. ⚠ Never its starter prompt ("ace" in "face"). */
+internal fun typeWords(spec: ModelSpec): String = buildString {
+    // ⭐ "SD 1.5" is typed sd15 too.
+    append(spec.id).append(' ').append(spec.family.label).append(' ').append(spec.family.label.replace(".", ""))
+    // ⭐ ...and SDXL is typed xl: every one of them, whatever its name.
+    if (spec.family == com.abrah.nightmare.Family.SDXL) append(" xl")
+    if (spec.isInpaintModel()) append(" inpaint inpainting")
+    if (spec.family.edit) append(" edit editing")
+    if (spec.family.dit) append(" dit")
+    if (spec.isCustom) append(" imported")
+    if (spec.community) append(" community")
+    append(' ').append(ModelCatalog.lookWords(spec))
+}
+
+fun matchesQuery(spec: ModelSpec, query: String): Boolean = searchRank(spec.label, typeWords(spec), query) != null
+
+private val PARTS = Regex("""\p{L}+|\d+""")
+private val HUMPS = Regex("""\p{Lu}?\p{Ll}+|\p{Lu}+(?!\p{Ll})""")
+
+/** Letters and digits apart: "YuE2" is yue, 2. */
+private fun parts(s: String): List<String> = PARTS.findAll(s).map { it.value.lowercase() }.toList()
+
+/**
+ * …and the words inside a run-together name: "AbsoluteReality" has a reality, "AnimagineXL" an xl, "AnythingV5" a v5. ⚠ A short
+ * one only in capitals, or one capital before a number: two small letters inside a name are not a word.
+ */
+private fun words(s: String): List<String> =
+    parts(s) + HUMPS.findAll(s).filter { m ->
+        val w = m.value
+        w.length > 2 || (w.length == 2 && w.all(Char::isUpperCase)) || (w[0].isUpperCase() && w.length == 1 && s.getOrNull(m.range.last + 1)?.isDigit() == true)
+    }.map { it.value.lowercase() }
+
+/**
+ * ⭐⭐ The search's one rule, for every kind of card (the user, 2026-12-22: "If i type ace its not showing ace models at top
+ * but some sdxl models"): each word typed must START a word. 0 when [name] starts with what was typed, 1 when every word is
+ * in the name, 2 when the family or type words ([type]) are needed, null for no match.
+ */
+internal fun searchRank(name: String, type: String, query: String): Int? {
+    val typed = parts(query)
+    // ⚠ Only signs typed: nothing to look for is everything when blank, nothing otherwise.
+    if (typed.isEmpty()) return if (query.isBlank()) 0 else null
+    val own = parts(name)
+    if (own.size >= typed.size && typed.indices.all { own[it].startsWith(typed[it]) }) return 0
+    val inName = words(name)
+    if (typed.all { t -> inName.any { it.startsWith(t) } }) return 1
+    val all = inName + words(type)
+    return if (typed.all { t -> all.any { it.startsWith(t) } }) 2 else null
+}
+
+fun matchesWords(hay: String, query: String): Boolean = searchRank(hay, "", query) != null
+
+/** ⭐ One card the search can find: what it is called, what it is, and how its own tab draws it. */
+internal class ModelHit(
+    val name: String,
+    val type: String,
+    val installed: Boolean,
+    val show: androidx.compose.foundation.lazy.LazyListScope.() -> Unit,
+)
+
+/** ⭐ The hits for [query], best first: by [searchRank], then installed, then the order given. */
+internal fun searchHits(cards: List<ModelHit>, query: String): List<ModelHit> =
+    cards.mapNotNull { c -> searchRank(c.name, c.type, query)?.let { it to c } }
+        .sortedWith(compareBy({ it.first }, { !it.second.installed }))
+        .map { it.second }
+
+/** ⭐ What the list shows, in its three sections. */
+data class ModelSections(
+    val installed: List<ModelRow>,
+    val available: List<ModelRow>,
+    val unsupported: List<ModelRow>,
+) {
+    val isEmpty get() = installed.isEmpty() && available.isEmpty() && unsupported.isEmpty()
+}
+
+/** ⭐ A row this phone cannot run at all: no build for its chip (or its RAM). */
+fun ModelRow.unsupported(): Boolean = !installed && !spec.isCustom && build == null
+
+fun sectionsOf(
+    rows: List<ModelRow>,
+    kind: ModelKind,
+    query: String,
+    family: Family? = null,
+    sub: SubKind = SubKind.ALL,
+): ModelSections {
+    val shown = rows.filter {
+        (family == null || it.spec.family.page() == family) &&
+            matchesKind(it.spec, kind) && matchesSub(it.spec, sub) && matchesQuery(it.spec, query)
+    }
+    return ModelSections(
+        // ⚠ The one in use first; otherwise the catalogue's curated order.
+        // ⭐ An import that lost a part stays here, where its owner looks for it: down among the downloads it read as gone
+        // (Telegram #9489, 2026-12-21).
+        installed = shown.filter { it.installed || it.spec.isCustom }.sortedByDescending { it.selected },
+        available = shown.filter { !it.installed && !it.spec.isCustom && !it.unsupported() },
+        unsupported = shown.filter { it.unsupported() },
+    )
+}
+
+/** ⭐ The chip generation a build needs, as people name them. */
+fun archLabel(arch: Int): String = when {
+    arch >= 81 -> "8 Elite Gen 5+"
+    arch >= 79 -> "8 Elite+"
+    arch >= 75 -> "8 Gen 3+"
+    arch >= 73 -> "8 Gen 2+"
+    arch >= 69 -> "8 Gen 1+"
+    else -> "888+"
+}
+
+/**
+ * ⭐ What a flow or a model says it needs on an 8s chip that has a floor of its own ([com.abrah.nightmare.Build.noFp16MinArch]).
+ * ⚠ Not [archLabel] of that floor: it is v73, the 8 Gen 2's too, which cannot run what the 8s chips do on INT8.
+ */
+const val S_CHIPS_LABEL = "8s Gen 3+"
+
+/** ⭐ ...and a flow only its 8 Gen 1 route opens ([com.abrah.nightmare.canvas.Recipe.gen1Model]). ⚠ Not "8 Gen 1+": the 8 Gen 2 has no such route. */
+const val GEN1_LABEL = "8 Gen 1"
+
+/** ⭐ ...and a faster file only the 8 Elite is offered ([com.abrah.nightmare.ModelSpec.fasterOf]). ⚠ Not "8 Elite+": no newer chip has run one. */
+const val ELITE_LABEL = "8 Elite"
+
+/**
+ * ⭐ ...and one the 8 Gen 2 takes and the 8s chips do not (Qwen Image 2.1 Turbo), read on one of those: "8 Gen 2+" counts them in, being the
+ * same NPU generation and newer (GitHub #226).
+ */
+const val V73_FP16_LABEL = "8 Gen 2, 7+ Gen 3, 8 Gen 3+"
+
+/**
+ * ⭐ ...and the built-in SD 1.5 Swap models, read on a v73 chip that gets none of their files: they need 8 MB of the NPU's own memory, which
+ * the 8s Gen 4 has and the 8s Gen 3 has not. ⚠ Not the 7+ Gen 3: its memory was never measured (`docs/DEVICES.md`), and without that it gets none.
+ */
+const val SWAP_V73_LABEL = "8 Gen 2, 8s Gen 4, 8 Gen 3+"
+
+/** ⭐ A flow's chip badge on this phone. */
+internal fun flowChipLabel(r: com.abrah.nightmare.canvas.Recipe, caps: com.abrah.nightmare.DeviceProbe.Caps): String =
+    if (r.gen1RunsOn(caps)) GEN1_LABEL else if (r.closedOnSChip(caps)) V73_FP16_LABEL else if (r.floorOn(caps) != r.minArch) S_CHIPS_LABEL else archLabel(r.minArch)
+
+/**
+ * ⭐ A model's: the LOWEST floor of any build ([StatusLine]). ⭐ ...or [GEN1_LABEL] where only its 8 Gen 1 route runs it
+ * ([com.abrah.nightmare.HexAnima.wants]), as [flowChipLabel] says: MOSS-Image SFT read "8 Gen 2+" on the 8 Gen 1 that ran it.
+ * ⭐ Null where this phone runs it off the NPU: the GPU or CPU pill beside it says how, and the badge would name a chip
+ * above the phone's own (the user, 2026-12-24).
+ */
+internal fun modelChipLabel(spec: ModelSpec, caps: com.abrah.nightmare.DeviceProbe.Caps): String? =
+    if (spec.hexOnly) GEN1_LABEL
+    else if (spec.fasterOf != null) ELITE_LABEL
+    else if (spec.buildFor(caps) != null && !routeOf(spec, caps).startsWith("NPU")) null
+    else if (spec.builds.none { caps.supportsArch(it.minArch) } && com.abrah.nightmare.HexAnima.wants(spec, caps)) GEN1_LABEL
+    // ⚠ "8s Gen 3+" only when no build opens v73 to every chip: SD 1.5 Swap has one, and its 8s build is not for the 8s Gen 3.
+    else if (spec.builds.any { it.noFp16RunsOn(caps) } && spec.builds.none { it.minArch <= ModelCatalog.DIT_V73_MIN_ARCH }) S_CHIPS_LABEL
+    else if (spec.closedOnSChip(caps)) V73_FP16_LABEL
+    // ⭐ Iris needs the right 16-bit unit too ([com.abrah.nightmare.ModelSpec.chipBlocked]).
+    else if (spec.family == Family.IRIS && caps.arch == ModelCatalog.DIT_V73_MIN_ARCH && caps.ditNoHmx) V73_FP16_LABEL
+    else if (caps.arch == ModelCatalog.DIT_V73_MIN_ARCH && spec.builds.any { it.tier == ModelCatalog.TIER_SWAP_V73 } && spec.builds.none { it.runsOn(caps) }) SWAP_V73_LABEL
+    else archLabel(spec.builds.minOfOrNull { it.minArch } ?: spec.minHtpArch)
+
+/** ⭐ Which group a family sits in on the Family menu. */
+fun Family.isModern(): Boolean = dit
+
+/**
+ * ⭐⭐ The Family-menu PAGE a family is listed on. Anima's two runtimes share one page (the user,
+ * 2026-10-14), DiT first: testers looking for "Anima" found the QNN page, which takes a zip, while
+ * the CivitAI file they had belongs to Anima DiT. Every other family is its own page.
+ */
+fun Family.page(): Family = if (this == Family.ANIMA) Family.ANIMA_DIT else this
+
+/** ⭐ A page's name: the merged Anima page is just "Anima". */
+fun pageLabel(f: Family): String = when (f) {
+    Family.ANIMA_DIT -> Family.ANIMA.label
+    // ⭐ One MiniMax H3 page: the picture model and the video models (the user, 2026-11-20: "show MiniMax H3 video in
+    // family filters"); the Wan page keeps the Wan models.
+    Family.H3IMAGE -> "MiniMax H3"
+    else -> f.label
+}
+
+/**
+ * ⭐ Where [spec] renders on THIS phone, for the card's pill (the user, 2026-11-21: a person cannot tell why a model is
+ * slow, or that a setting moves it). The same decisions the launch makes: [com.abrah.nightmare.DitGpu.runs] (and
+ * [com.abrah.nightmare.DitGpu.failed], which keeps the route on the CPU), [com.abrah.nightmare.BackendProcess.ditOnCpu],
+ * a chip with no Snapdragon NPU, the CPU runtimes. Pure on [caps], so a test can ask for any phone.
+ */
+internal fun routeOf(
+    spec: com.abrah.nightmare.ModelSpec,
+    caps: com.abrah.nightmare.DeviceProbe.Caps,
+    /** ⭐ The Run on pick to judge by ([com.abrah.nightmare.DitRoute]); the stored one unless asked what Auto would do. */
+    pick: com.abrah.nightmare.RunOn = com.abrah.nightmare.DitRoute.choice(spec.id),
+): String = when {
+    // ⭐ An imported SDXL MNN renders on the GPU where there is OpenCL (`guide/pages/features.md`), else the CPU.
+    spec.backendType == com.abrah.nightmare.ModelCatalog.SDXL_MNN -> if (com.abrah.nightmare.DitGpu.hasOpenCl) "GPU" else "CPU"
+    spec.runtime == com.abrah.nightmare.Runtime.CPU -> "CPU"
+    !spec.isDit -> if (caps.qualcomm) "NPU" else "CPU"
+    // ⭐ A CPU pick ([com.abrah.nightmare.DitRoute.cpu]), then the GPU (Auto's rule or a GPU pick).
+    com.abrah.nightmare.DitRoute.cpu(spec, caps, pick) -> "CPU"
+    // ⭐ GitHub #104: Anima and MOSS-Image SFT on an 8 Gen 1 through HexAnima's kernels, while the switch is on.
+    com.abrah.nightmare.DitRoute.hexAnima(spec, caps, pick) -> "NPU"
+    com.abrah.nightmare.DitRoute.gpu(spec, caps, pick) -> if (com.abrah.nightmare.DitGpu.failed) "CPU" else "GPU"
+    !caps.qualcomm || com.abrah.nightmare.BackendProcess.ditOnCpu(caps) -> "CPU"
+    // ⭐ INT8 said wherever the route is (the card's pill, the Run on popup's Auto, the run bar's card): Auto's since 2026-12-19.
+    // ⚠ …and on the 8s chips, whose NPU has no other way ([com.abrah.nightmare.ModelSpec.i8HmxOn]): the live log's name for it.
+    com.abrah.nightmare.DitRoute.int8(spec, caps, pick) || spec.i8HmxOn(caps) -> "NPU INT8"
+    else -> "NPU"
+}
+
+/** ⭐ The H3 video models, drawn on the MiniMax H3 page beside H3 Image, not on the Wan page ([pageLabel]). */
+internal fun isH3Video(spec: com.abrah.nightmare.ModelSpec): Boolean = spec.backendType == com.abrah.nightmare.ModelCatalog.H3
+
+internal fun gb2(bytes: Long): String =
+    String.format(java.util.Locale.ROOT, "%.2f GB", bytes / (1024.0 * 1024 * 1024))
+
+// ---------------------------------------------------------------------------
+// Composables
+// ---------------------------------------------------------------------------
+
+@Composable
+internal fun kindLabel(k: ModelKind): String = stringResource(
+    when (k) {
+        ModelKind.ALL -> R.string.mb_kind_all
+        ModelKind.LORA -> R.string.loras_title
+        ModelKind.GENERATE -> R.string.mb_kind_generate
+        ModelKind.EDIT -> R.string.mb_kind_edit
+        ModelKind.INPAINT -> R.string.mb_kind_inpaint
+        ModelKind.VIDEO -> R.string.video
+        ModelKind.UPSCALE -> R.string.upscalers
+        ModelKind.FACES -> R.string.mb_kind_faces
+        ModelKind.MUSIC -> R.string.mb_kind_music
+        ModelKind.MRJ -> R.string.mb_kind_mrj
+        ModelKind.TOOLS -> R.string.tools
+    },
+)
+
+/** ⭐ A pill: filled violet when on, a quiet outline when off — the concept's chips. */
+@Composable
+internal fun Pill(label: String, selected: Boolean, onClick: () -> Unit) {
+    // ⭐ The selectable Surface, so TalkBack says which pill is on, not only the fill (review accessibility-and-small-screens-3).
+    Surface(
+        selected = selected,
+        onClick = onClick,
+        shape = RoundedCornerShape(50),
+        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainer,
+        contentColor = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+        border = if (selected) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+    ) {
+        Text(
+            label,
+            style = MaterialTheme.typography.labelLarge,
+            modifier = Modifier.padding(horizontal = 18.dp, vertical = 9.dp),
+        )
+    }
+}
+
+@Composable
+internal fun <T> PillRow(items: List<T>, selected: T, label: @Composable (T) -> String, onSelect: (T) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        for (k in items) Pill(label(k), k == selected) { onSelect(k) }
+    }
+}
+
+@Composable
+internal fun SearchBox(
+    query: String,
+    onQuery: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    /** ⭐ The placeholder; the Models browser's when null. The LoRA browser passes its own. */
+    hint: String? = null,
+    /** ⭐ Enter — the LoRA browser searches at once instead of waiting out its debounce. */
+    onSubmit: (() -> Unit)? = null,
+) {
+    OutlinedTextField(
+        value = query,
+        onValueChange = onQuery,
+        modifier = modifier.fillMaxWidth(),
+        singleLine = true,
+        shape = RoundedCornerShape(16.dp),
+        leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+        // ⭐ ✕ clears the search in one tap, only while there is text (the user, 2026-10-22). ⚠ Here, so the Models
+        // browser and the LoRA browser both get it: they share this one box.
+        trailingIcon = if (query.isEmpty()) null else {
+            { HintIconButton(onClick = { onQuery("") }, hint = stringResource(R.string.search_clear)) { Icon(Icons.Filled.Close, contentDescription = null) } }
+        },
+        // ⚠ Only with [onSubmit]: the Models browser's keyboard stays as it was.
+        keyboardOptions = if (onSubmit == null) androidx.compose.foundation.text.KeyboardOptions.Default
+        else androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Search),
+        keyboardActions = androidx.compose.foundation.text.KeyboardActions(onSearch = { onSubmit?.invoke() }),
+        placeholder = {
+            Text(
+                hint ?: stringResource(R.string.mb_search_hint),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        },
+    )
+}
+
+/** ⭐ A coloured family badge — [familyColor] at low alpha behind its own colour. */
+@Composable
+internal fun Badge(text: String, color: Color? = null) {
+    val c = color ?: MaterialTheme.colorScheme.onSurfaceVariant
+    // ⚠ The family colours are made for the dark looks: on a light card their words are mixed with the ink, or they cannot be read.
+    val light = MaterialTheme.colorScheme.surface.luminance() > 0.5f
+    Text(
+        text,
+        style = MaterialTheme.typography.labelMedium,
+        color = if (color != null && light) androidx.compose.ui.graphics.lerp(c, MaterialTheme.colorScheme.onSurface, 0.65f) else c,
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (color != null) c.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceContainerHighest)
+            .padding(horizontal = 8.dp, vertical = 3.dp),
+    )
+}
+
+/**
+ * ⭐ "Family: All families ▾" — a plain list (the user turned down a filter
+ * sheet, 2026-10-05). Picking a family opens its page.
+ * ⚠ Full width, like the [SearchBox] above it, and the menu as wide as the
+ * button: wrapped to its text it read as cramped on the phone (1.6.082).
+ */
+@Composable
+internal fun FamilyMenu(
+    counts: List<Pair<Family, Int>>,
+    /** ⭐ How many music models there are; 0 draws no Music row. ⚠ Music is no [Family]: nothing launches it as one. */
+    music: Int = 0,
+    onMusic: () -> Unit = {},
+    onPick: (Family) -> Unit,
+) {
+    var open by remember { mutableStateOf(false) }
+    var widthPx by remember { mutableStateOf(0) }
+    Box(Modifier.fillMaxWidth()) {
+        StudioOutlinedButton(
+            onClick = { open = true },
+            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier.fillMaxWidth().onSizeChanged { widthPx = it.width },
+        ) {
+            Text(
+                stringResource(R.string.mb_family, stringResource(R.string.mb_all_families)),
+                modifier = Modifier.weight(1f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Icon(Icons.Filled.ArrowDropDown, contentDescription = null)
+        }
+        DropdownMenu(
+            expanded = open,
+            onDismissRequest = { open = false },
+            // ⚠⚠ A height cap, so the menu's own scroll takes over (GitHub #103, an S25 Ultra on 1.6.290): 22 families
+            // and two headings outgrew the screen, and the popup sized itself to the whole edge-to-edge window, so it
+            // ran under the status bar and off the bottom with nothing to scroll. 60 % of the screen always fits.
+            modifier = Modifier
+                .width(with(LocalDensity.current) { widthPx.toDp() })
+                .heightIn(max = (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp * 0.6f).dp),
+        ) {
+            for ((group, members) in counts.groupBy { it.first.isModern() }.toSortedMap()) {
+                Text(
+                    stringResource(if (group) R.string.mb_group_dit else R.string.mb_group_classic),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                )
+                for ((f, n) in members) {
+                    DropdownMenuItem(
+                        text = {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box(Modifier.size(10.dp).clip(CircleShape).background(familyColor(f)))
+                                Spacer(Modifier.width(10.dp))
+                                Text(pageLabel(f), modifier = Modifier.weight(1f))
+                                Text(
+                                    n.toString(),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    style = MaterialTheme.typography.labelMedium,
+                                )
+                            }
+                        },
+                        onClick = { open = false; onPick(f) },
+                    )
+                }
+            }
+            if (music > 0) {
+                androidx.compose.material3.HorizontalDivider()
+                DropdownMenuItem(
+                    text = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(Modifier.size(10.dp).clip(CircleShape).background(MaterialTheme.colorScheme.tertiary))
+                            Spacer(Modifier.width(10.dp))
+                            Text(kindLabel(ModelKind.MUSIC), modifier = Modifier.weight(1f))
+                            Text(
+                                music.toString(),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = MaterialTheme.typography.labelMedium,
+                            )
+                        }
+                    },
+                    onClick = { open = false; onMusic() },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun SectionHeader(text: String, collapsed: Boolean? = null, onToggle: (() -> Unit)? = null) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .then(if (onToggle != null) Modifier.clickable(onClick = onToggle) else Modifier)
+            .padding(top = 14.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        // ⚠ The colour SET: this sits in a LazyColumn with no Surface above it,
+        // where the inherited content colour is black on the dark ground.
+        Text(
+            text,
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.weight(1f),
+        )
+        if (collapsed != null) {
+            Icon(
+                if (collapsed) Icons.Filled.KeyboardArrowRight else Icons.Filled.KeyboardArrowDown,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+/**
+ * ⭐⭐⭐ The concept's model card: name and ⋮ on top, badges, then
+ * "8 Elite+ · ● Installed · 3.62 GB", and the one action on the right.
+ *
+ * ⚠⚠ **The model IN USE keeps a live Use button** (the user, 2026-10-05: *"dont
+ * grey out the in use model completely. i cant switch to a different flow of
+ * same model"*). Use means "open a flow with this", which is still a choice when
+ * it is already selected; "In use" moved to a badge and the status dot.
+ * ⚠ Delete lives in ⋮. On the model in use it stops the backend first and selects another
+ * ([com.abrah.nightmare.ModelInstaller.delete], GitHub #56).
+ */
+/**
+ * ⭐ Whether a Use button is live, provided by `MainActivity` from [com.abrah.nightmare.HarnessViewModel.canUse].
+ * ⚠ Not `busy`: that includes a download, and a run goes ahead beside a download since GitHub #68, so Use must too
+ * (the user, 2026-10-27: "I cant click Use btn for a model during download"). Null (a golden) follows `busy`.
+ */
+val LocalUseEnabled = androidx.compose.runtime.compositionLocalOf<Boolean?> { null }
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun ModelCardV2(
+    row: ModelRow,
+    busy: Boolean,
+    onInstall: (ModelSpec) -> Unit,
+    onCancel: () -> Unit,
+    onDelete: (ModelSpec) -> Unit,
+    onUse: (ModelSpec) -> Unit,
+    /** ⭐ Rename an imported model (its shown name only), from ⋮. */
+    onRename: (ModelSpec) -> Unit = {},
+    onTestNpu: (ModelSpec) -> Unit = {},
+    /** ⭐ A MOSS import's 8-step speed-up on or off, from ⋮ ([com.abrah.nightmare.CustomModels.MOSS_NO_SPEED_MARK]). */
+    onToggleSpeed: (ModelSpec) -> Unit = {},
+    /** ⭐ Run on (Auto / NPU / GPU / CPU), from ⋮ ([RunOnDialog]). */
+    onRunOn: (ModelSpec) -> Unit = {},
+    /** ⭐ Why it is recommended ([WhyRow]); null everywhere but in the Recommended section. */
+    why: String? = null,
+) {
+    val spec = row.spec
+    val dim = row.unsupported()
+    Card(
+        Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = if (row.selected) MaterialTheme.colorScheme.secondaryContainer
+            else MaterialTheme.colorScheme.surfaceContainer,
+        ),
+        border = if (row.selected) BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)) else null,
+    ) {
+        Column(Modifier.padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = if (why == null) 12.dp else 4.dp)) {
+            Row(verticalAlignment = Alignment.Top) {
+                Column(Modifier.weight(1f).padding(end = 8.dp)) {
+                    Text(
+                        spec.label,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = if (dim) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+                    )
+                    FlowRow(
+                        Modifier.padding(top = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Badge(spec.family.label, familyColor(spec.family))
+                        Badge("${spec.native.width}×${spec.native.height}")
+                        // ⭐ NPU, GPU or CPU on this phone ([routeOf]).
+                        // ⚠ Not where it cannot run: "NPU INT8" stood on a card under "Not for this phone" (GitHub #226).
+                        if (!row.unsupported()) Badge(routeOf(spec, com.abrah.nightmare.DeviceProbe.caps()))
+                        if (spec.isInpaintModel()) Badge(stringResource(R.string.mb_kind_inpaint), MaterialTheme.colorScheme.primary)
+                        // ⭐ What a Swap conversion takes per render ([ModelFeatures]) — what its node offers.
+                        if (spec.family == Family.SD15_SWAP || spec.family == Family.SDXL_SWAP) {
+                            if (ModelFeatures.LORA in spec.featureSet) Badge("LoRA")
+                            if (ModelFeatures.CONTROLNET in spec.featureSet) Badge(stringResource(R.string.cn_label))
+                            if (ModelFeatures.IP_ADAPTER in spec.featureSet) Badge(stringResource(R.string.ip_label))
+                        }
+                        if (spec.isCustom && !row.fromLocalDream) Badge(stringResource(R.string.mb_sub_imported))
+                        // ⭐ An import running the built-in's 8-step LoRA ([com.abrah.nightmare.CustomModels.mossSpeedOn]).
+                        if (spec.isCustom && spec.ownLora != null) Badge(stringResource(R.string.mb_badge_8steps), MaterialTheme.colorScheme.primary)
+                        // ⭐ Converted by a community member, hosted on their page ([ModelCatalog.communityModels]).
+                        if (spec.community) Badge(stringResource(R.string.mb_sub_community), MaterialTheme.colorScheme.tertiary)
+                        // ⭐ MiniMax-H3-Image's licence asks for its name on the product, as H3's video card shows H3's.
+                        if (spec.family == com.abrah.nightmare.Family.H3IMAGE) Badge(stringResource(R.string.mb_powered_h3img))
+                        if (row.fromLocalDream) Badge(stringResource(R.string.mb_local_dream), MaterialTheme.colorScheme.tertiary)
+                    }
+                }
+                ModelMenu(row, busy, onInstall, onDelete, onRename, onTestNpu, onToggleSpeed, onRunOn)
+            }
+            Row(
+                Modifier.fillMaxWidth().padding(top = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                StatusLine(row, Modifier.weight(1f))
+                ModelAction(row, busy, onInstall, onCancel, onUse)
+            }
+            row.progress?.let { p ->
+                if (p.total > 0) {
+                    LinearProgressIndicator(progress = { p.fraction }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp, end = 8.dp))
+                } else {
+                    LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 8.dp, end = 8.dp))
+                }
+                val phase = com.abrah.nightmare.phaseText(androidx.compose.ui.platform.LocalContext.current, p.phase)
+                Text(
+                    if (p.total > 0) sizeOfTotal(p.done, p.total, gb = true) + " · " + phase else phase,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            why?.let { WhyRow(it) }
+        }
+    }
+}
+
+/** ⭐ "Why is this recommended?" at the foot of a card in the Recommended section: closed until tapped. */
+@Composable
+private fun WhyRow(text: String) {
+    var open by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth().padding(end = 8.dp)) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .clickable(role = androidx.compose.ui.semantics.Role.Button) { open = !open },
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                stringResource(R.string.rec_why),
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.studio.accentText,
+                modifier = Modifier.weight(1f),
+            )
+            Icon(
+                if (open) Icons.Filled.KeyboardArrowDown else Icons.Filled.KeyboardArrowRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        if (open) Text(
+            text, Modifier.padding(bottom = 8.dp),
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+/** ⭐ What [WhyRow] says: what it is best at, then this chip's own build, its time where we measured one, and the download. */
+@Composable
+internal fun whyText(pick: com.abrah.nightmare.Recommended.Pick, row: ModelRow, caps: com.abrah.nightmare.DeviceProbe.Caps): String {
+    val size = gb2(row.fetchBytes.takeIf { it > 0 } ?: row.build?.bytes ?: 0L).replace(' ', '\u00A0') // never "9.36" on one line and "GB" on the next
+    val time = com.abrah.nightmare.Recommended.timeOf(pick.spec, caps)
+    return stringResource(com.abrah.nightmare.Recommended.whatOf(pick, caps)) + " " + when {
+        time == null -> stringResource(R.string.rec_chip, size)
+        time.clip -> stringResource(R.string.rec_chip_clip, time.seconds, time.size, size)
+        else -> stringResource(R.string.rec_chip_time, time.seconds, time.size, size)
+    }
+}
+
+/**
+ * ⭐ The Recommended section's rows: each pick still to be downloaded. ⚠ An installed one stays in Installed only, one on
+ * its way in Downloading, so with everything installed there is no section.
+ */
+internal fun recommendedRows(
+    picks: List<com.abrah.nightmare.Recommended.Pick>,
+    rows: List<ModelRow>,
+): List<Pair<com.abrah.nightmare.Recommended.Pick, ModelRow>> = picks.mapNotNull { p ->
+    // ⭐ Not to someone who has the model it is a faster file of: its own card says so, once ([ModelSpec.fasterOf]).
+    if (p.spec.fasterOf != null && rows.any { it.spec.id == p.spec.fasterOf && it.installed }) return@mapNotNull null
+    rows.firstOrNull { it.spec.id == p.spec.id && !it.installed && it.progress == null && it.build != null }?.let { p to it }
+}
+
+/**
+ * ⭐ Wan 2.2 on the 8 Gen 1 ([com.abrah.nightmare.HexAnima]): what it makes there and the copy it adds.
+ * ⭐ On the v73 chips: one plain line, or why it is blocked ([com.abrah.nightmare.ModelSpec.int8VideoBlocked]); null elsewhere.
+ * ⚠ Both cards call it: a video model is drawn by [AddonCard], never by [StatusLine], and 1.6.471 had it in the wrong one.
+ */
+@Composable
+internal fun int8VideoNote(spec: ModelSpec): String? =
+    int8VideoLine(spec, com.abrah.nightmare.DeviceProbe.caps())?.let { stringResource(it.res, *it.args.toTypedArray()) }
+
+/** ⚠ Pure: [int8VideoNote] as its string and what fills it, on any phone. */
+internal fun int8VideoLine(spec: ModelSpec, caps: com.abrah.nightmare.DeviceProbe.Caps): Refusal? {
+    val chip = com.abrah.nightmare.DeviceProbe.chipName(caps.soc)
+    if (com.abrah.nightmare.HexAnima.wantsWan(spec) && com.abrah.nightmare.HexAnima.wants(spec, caps)) return Refusal(
+        R.string.wan_gen1_note, listOf(chip, com.abrah.nightmare.npu.WanVideoNode.turboHere(caps).maxSeconds.toString()),
+    )
+    // ⭐ GitHub #219: no 8-bit route for this model, and this phone's fp16 failed its self-test ([com.abrah.nightmare.ModelSpec.videoFp16Blocked]).
+    if (spec.videoFp16Blocked(caps)) return Refusal(R.string.video_fp16_blocked, listOf(spec.label))
+    if (spec.int8VideoBlocked(caps)) return Refusal(R.string.wan_int8_blocked, listOf(chip))
+    // ⚠ GitHub #226: how a model runs is said only where it does run.
+    if (spec.buildFor(caps) == null) return null
+    return when {
+        spec.int8VideoOn(caps) -> Refusal(R.string.wan_int8_experimental, listOf(chip))
+        spec.v73ExperimentalOn(caps) -> Refusal(R.string.moss_experimental, listOf(chip))
+        else -> null
+    }
+}
+
+/**
+ * ⚠ Pure: what a card says of [row] on this phone, or null. ⭐ GitHub #226 (2026-12-26): an 8s Gen 3 read "Runs on the NPU's matrix unit in its
+ * 8-bit mode on the 8s Gen 3" under "Not for this phone". A model without a build here gets the reason it has none, and no line of how it runs.
+ */
+internal fun cardLine(row: ModelRow, caps: com.abrah.nightmare.DeviceProbe.Caps): Refusal? {
+    val spec = row.spec
+    val here = !row.unsupported()
+    val chip = com.abrah.nightmare.DeviceProbe.chipName(caps.soc)
+    return when {
+        here && spec.int8VideoOn(caps) -> int8VideoLine(spec, caps)
+        // ⭐ A model that runs on the 8 Gen 2 and 7+ Gen 3 but has not been on a real one.
+        here && spec.v73ExperimentalOn(caps) -> Refusal(R.string.moss_experimental, listOf(chip))
+        // ⚠ Not before the NPU has been measured: a 7 Gen 4 reads as the v68 floor until then, and the line for phones below v73 is not true of it.
+        here && row.noHmx && caps.known -> Refusal(
+            // ⭐ The 8 Gen 1: HVX only by design (`dit/034`), with no ⋮ Test the NPU to offer.
+            if (caps.arch < ModelCatalog.DIT_V73_MIN_ARCH) R.string.dit_hvx_only
+            // ⭐ 1.6.394 (`dit/115`): the 8-bit matrix unit, until this phone's int8 self-test fails.
+            else if (spec.i8HmxOn(caps)) R.string.dit_i8_hmx
+            else R.string.dit_no_hmx,
+            listOf(chip),
+        )
+        // ⭐ A DiT model on v85: its engine is not built for that NPU yet ([com.abrah.nightmare.ModelSpec.noEngineFor]).
+        spec.noEngineFor(caps) -> Refusal(R.string.dit_no_engine_arch, listOf(caps.arch))
+        // ⭐ ...and Iris where nobody has run it: what it lacks, not "every test there gave noise" ([com.abrah.nightmare.ModelSpec.fp16Refused]).
+        spec.fp16Refused(caps) -> Refusal(R.string.video_fp16_blocked, listOf(spec.label))
+        // ⭐ Installed or not ([com.abrah.nightmare.ModelSpec.chipBlocked]): Iris on an 8s Gen 3/4.
+        spec.chipBlocked(caps) -> Refusal(R.string.dit_chip_blocked, listOf(chip))
+        row.ramTight -> Refusal(R.string.ram_tight)
+        spec.isCustom && row.missing.isNotEmpty() -> Refusal(R.string.incomplete_missing, listOf(row.missing.joinToString()))
+        here -> null
+        row.needsRam > 0 -> Refusal(R.string.needs_ram_gb, listOf(com.abrah.nightmare.Prefs.ramClassGb(row.needsRam)))
+        // ⭐ By name where the app has one: "8 Gen 3+" above it leaves the owner of an 8s Gen 3 guessing.
+        chip != caps.soc -> Refusal(R.string.not_on_chip, listOf(chip))
+        else -> Refusal(R.string.cannot_run_it)
+    }
+}
+
+@Composable
+private fun StatusLine(row: ModelRow, modifier: Modifier) {
+    val spec = row.spec
+    // ⭐ Which phones can run it — the LOWEST floor of any build, never this phone's build: an S25
+    // takes Klein 4B's FP8 (v79) and the card read "8 Elite+" for a model the 8 Gen 3 runs too
+    // (the user, 2026-10-10); SD 1.5 read "8 Gen 2+" for models whose `_min` build runs from the 888.
+    // ⭐ ...except on an 8s chip that has a floor of its own ([com.abrah.nightmare.Build.noFp16MinArch]).
+    val chip = modelChipLabel(spec, com.abrah.nightmare.DeviceProbe.caps())
+    val (dot, word) = when {
+        row.selected && row.installed -> MaterialTheme.colorScheme.primary to stringResource(R.string.mb_status_in_use)
+        row.installed -> Color(0xFF34C38F) to stringResource(R.string.mb_status_installed)
+        // ⚠ Not while it is arriving, as on the add-on cards: a download under way is not "Incomplete".
+        (spec.isCustom || row.partial) && row.progress == null -> MaterialTheme.colorScheme.error to stringResource(R.string.mb_status_incomplete)
+        else -> MaterialTheme.colorScheme.onSurfaceVariant to stringResource(R.string.mb_status_not_installed)
+    }
+    val size = when {
+        row.installed -> gb2(row.onDisk)
+        // ⚠ An import Repair cannot help has no size to download.
+        row.partial && (!spec.isCustom || row.repairable) -> gb2(row.fetchBytes)
+        row.build != null -> gb2(row.build.bytes)
+        else -> null
+    }
+    Column(modifier) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (!spec.isCustom && chip != null) {
+                Text(chip, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.width(8.dp))
+            }
+            Box(Modifier.size(7.dp).clip(CircleShape).background(dot))
+            Spacer(Modifier.width(5.dp))
+            Text(
+                listOfNotNull(word, size).joinToString(" · "),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        val ctx = androidx.compose.ui.platform.LocalContext.current
+        // ⭐ The faster file of a model that is here ([com.abrah.nightmare.ModelSpec.fasterOf]): what changing to it gives and costs.
+        val changeTo = androidx.compose.runtime.remember(row) {
+            spec.fasterOf != null && !row.installed && com.abrah.nightmare.ModelCatalog.byId(spec.fasterOf)?.installed(ctx) == true
+        }
+        // ⚠ The facts the old card said in words, kept where they matter.
+        val note = when {
+            spec.id == com.abrah.nightmare.HexAnima.MOSS_Q8_ID -> stringResource(R.string.moss_q8_note)
+            changeTo -> stringResource(R.string.moss_fast_note)
+            else -> cardLine(row, com.abrah.nightmare.DeviceProbe.caps())?.let { stringResource(it.res, *it.args.toTypedArray()).trim().removePrefix("·").trim() }
+        }
+        note?.let {
+            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
+private fun ModelAction(
+    row: ModelRow,
+    busy: Boolean,
+    onInstall: (ModelSpec) -> Unit,
+    onCancel: () -> Unit,
+    onUse: (ModelSpec) -> Unit,
+) {
+    when {
+        row.progress != null -> StudioOutlinedButton(onClick = onCancel) { Text(stringResource(R.string.cancel)) }
+        row.installed -> StudioButton(onClick = { onUse(row.spec) }, enabled = LocalUseEnabled.current ?: !busy) {
+            Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(4.dp))
+            Text(stringResource(R.string.use))
+        }
+        row.spec.isCustom && row.repairable -> StudioOutlinedButton(onClick = { onInstall(row.spec) }, enabled = !busy) {
+            Text(stringResource(R.string.repair))
+        }
+        row.spec.isCustom -> {}
+        row.build == null -> {}
+        row.queued -> QueuedButton { onInstall(row.spec) }
+        else -> StudioOutlinedButton(onClick = { onInstall(row.spec) }, enabled = !busy || row.queueable) {
+            Text(stringResource(if (row.partial) R.string.repair else R.string.download))
+        }
+    }
+}
+
+/** ⭐ A model waiting behind the download in flight: says so, and a tap takes it out of the queue. */
+@Composable
+private fun QueuedButton(onClick: () -> Unit) {
+    StudioOutlinedButton(onClick = onClick) {
+        Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(16.dp))
+        Spacer(Modifier.width(4.dp))
+        Text(stringResource(R.string.download_queued))
+    }
+}
+
+/** ⭐ ⋮ — Delete (on the model in use too: it is released first) and Repair. */
+@Composable
+private fun ModelMenu(
+    row: ModelRow,
+    busy: Boolean,
+    onInstall: (ModelSpec) -> Unit,
+    onDelete: (ModelSpec) -> Unit,
+    onRename: (ModelSpec) -> Unit,
+    onTestNpu: (ModelSpec) -> Unit,
+    onToggleSpeed: (ModelSpec) -> Unit,
+    onRunOn: (ModelSpec) -> Unit,
+) {
+    // ⚠ Never Local Dream's files — it keeps them, and deletes them itself. Shown greyed with why, as on the model
+    // in use: with no ⋮ at all, one of them read as an import that cannot be deleted (GitHub #56).
+    val canDelete = (row.installed || row.spec.isCustom || row.partial) && row.progress == null
+    val canRepair = row.partial && (row.build != null || row.repairable) && row.progress == null
+    // ⭐ Our own imports only: a name lives in the model's `config.json`, and Local Dream's are its files.
+    // ⚠ Not `spec.home != null`: only Local Dream's models carry one, so that test hid Rename on every import (Saved #7783).
+    val canRename = row.spec.isCustom && row.installed && row.progress == null && !row.fromLocalDream
+    // ⭐ Diagnose on demand on these chips: no grey error or static ever offers it.
+    val canTestNpu = row.npuTest && row.installed && row.progress == null
+    // ⭐ A MOSS import whose donor holds the LoRA; its state is whether the spec carries it.
+    // ⚠ Its own folder ([ModelSpec.dir]): `spec.home` is Local Dream's only, and hid this on every MOSS import.
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val speedHome = row.spec.takeIf { it.isCustom && it.family == Family.MOSS && row.installed }?.dir(ctx)
+    val canSpeed = remember(speedHome) { speedHome != null && com.abrah.nightmare.CustomModels.mossSpeedAvailable(speedHome) }
+    // ⭐ Run on: every DiT picture model this phone has or could download ([com.abrah.nightmare.DitRoute.offered]).
+    val canRunOn = com.abrah.nightmare.DitRoute.offered(row.spec) && (row.installed || row.build != null || row.spec.isCustom) &&
+        row.progress == null
+    if (!canDelete && !canRepair && !canRename && !canTestNpu && !canSpeed && !canRunOn) {
+        Spacer(Modifier.size(40.dp))
+        return
+    }
+    var open by remember { mutableStateOf(false) }
+    Box {
+        HintIconButton(onClick = { open = true }, hint = stringResource(R.string.mb_more), modifier = Modifier.size(40.dp)) {
+            Icon(Icons.Filled.MoreVert, contentDescription = null)
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            if (canRename) {
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.flows_rename)) },
+                    enabled = !busy,
+                    onClick = { open = false; onRename(row.spec) },
+                )
+            }
+            if (canSpeed) {
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.mb_moss_speed)) },
+                    trailingIcon = { androidx.compose.material3.Switch(checked = row.spec.ownLora != null, onCheckedChange = null) },
+                    enabled = !busy,
+                    onClick = { open = false; onToggleSpeed(row.spec) },
+                )
+            }
+            if (canRunOn) RunOnMenuItem(row.spec, enabled = !busy) { open = false; onRunOn(row.spec) }
+            if (canTestNpu) {
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.test_npu)) },
+                    enabled = !busy,
+                    onClick = { open = false; onTestNpu(row.spec) },
+                )
+            }
+            if (canRepair) {
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.repair)) },
+                    enabled = !busy,
+                    onClick = { open = false; onInstall(row.spec) },
+                )
+            }
+            if (canDelete) {
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            if (row.fromLocalDream) stringResource(R.string.delete) + ": " + stringResource(R.string.mb_kept_by_local_dream)
+                            else stringResource(R.string.delete),
+                        )
+                    },
+                    // ⭐ The model in use too (GitHub #56): the delete lets the backend go first and selects another.
+                    enabled = !busy && !row.fromLocalDream,
+                    onClick = { open = false; onDelete(row.spec) },
+                )
+            }
+        }
+    }
+}
+
+/**
+ * ⭐ The ⋮ of a card whose files can go: the card's own rows ([rows], handed what closes the menu), then Delete.
+ * ONE function for [AddonCard] (a tool, a stopped download) and the browser's kept checkpoint (`LoraBrowser.kt`), so the
+ * two cannot drift. ⚠ [onDelete] only ASKS: each caller owns its [ConfirmDelete].
+ */
+@Composable
+internal fun DeleteMenu(busy: Boolean, onDelete: () -> Unit, rows: @Composable (close: () -> Unit) -> Unit = {}) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        HintIconButton(onClick = { open = true }, hint = stringResource(R.string.mb_more), modifier = Modifier.size(40.dp)) {
+            Icon(Icons.Filled.MoreVert, contentDescription = null)
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            rows({ open = false })
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.delete)) },
+                enabled = !busy,
+                onClick = { open = false; onDelete() },
+            )
+        }
+    }
+}
+
+/**
+ * ⭐⭐⭐ **An add-on's card** — a video model, an upscaler, a tool (segmenter, parser, pose, depth,
+ * describe, ControlNet, IP-Adapter): [ModelCardV2]'s shape, so the Video, Upscalers and Tools tabs
+ * match the checkpoint tabs (the user, 2026-10-09: "still legacy"). Name, what it is for and ⋮ on
+ * top; the status dot with its size and the one action below; progress under that.
+ * ⚠ Delete lives in ⋮ as on a checkpoint; [onDelete] only ASKS (each caller's confirm).
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun AddonCard(
+    title: String,
+    detail: String?,
+    installed: Boolean,
+    /** On disk when installed, else what a download fetches; null = not known. */
+    sizeBytes: Long?,
+    busy: Boolean,
+    progress: com.abrah.nightmare.ModelInstaller.Progress?,
+    onCancel: () -> Unit,
+    /** Null when there is nothing to fetch for this phone ([unsupportedNote] says why). */
+    onInstall: (() -> Unit)?,
+    onDelete: () -> Unit,
+    onUse: (() -> Unit)? = null,
+    badges: List<String> = emptyList(),
+    /** Some files present, some not: an "Incomplete" dot and Repair. */
+    partial: Boolean = false,
+    unsupportedNote: String? = null,
+    /** ⭐ A plain line under the status, on a card that works ([int8VideoNote]). */
+    note: String? = null,
+    /** ⭐ [ModelRow.queued] / [ModelRow.queueable], for a model row drawn on this card (Wan). */
+    queued: Boolean = false,
+    queueable: Boolean = false,
+    /** ⭐ [ModelCardV2]'s, for a video model in the Recommended section. */
+    why: String? = null,
+    /** ⭐ A video model with a Run on choice ([com.abrah.nightmare.DitRoute.offered]): its row in ⋮. */
+    runOn: ModelSpec? = null,
+    onRunOn: (ModelSpec) -> Unit = {},
+    /** ⭐ A music model's Run on pick, null without a choice ([com.abrah.nightmare.music.MusicNode.runOnPick]). */
+    musicRunOn: com.abrah.nightmare.RunOn? = null,
+    onMusicRunOn: () -> Unit = {},
+) {
+    Card(
+        Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+    ) {
+        Column(Modifier.padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = if (why == null) 12.dp else 4.dp)) {
+            Row(verticalAlignment = Alignment.Top) {
+                Column(Modifier.weight(1f).padding(end = 8.dp)) {
+                    Text(
+                        title, style = MaterialTheme.typography.titleMedium,
+                        color = if (unsupportedNote != null) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+                    )
+                    if (badges.isNotEmpty()) {
+                        FlowRow(
+                            Modifier.padding(top = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) { badges.forEach { Badge(it) } }
+                    }
+                    detail?.takeIf { it.isNotBlank() }?.let {
+                        Text(
+                            it, style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp),
+                        )
+                    }
+                }
+                if ((installed || partial) && progress == null) {
+                    DeleteMenu(busy = busy, onDelete = onDelete) { close ->
+                        if (runOn != null) RunOnMenuItem(runOn, enabled = !busy) { close(); onRunOn(runOn) }
+                        if (musicRunOn != null && installed) RunOnMenuItem(musicRunOn, MUSIC_AUTO, enabled = !busy) { close(); onMusicRunOn() }
+                    }
+                } else Spacer(Modifier.size(40.dp))
+            }
+            Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    val (dot, word) = when {
+                        installed -> Color(0xFF34C38F) to stringResource(R.string.mb_status_installed)
+                        // ⚠ Not while it is fetching: a download under way is not "Incomplete".
+                        partial && progress == null -> MaterialTheme.colorScheme.error to stringResource(R.string.mb_status_incomplete)
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant to stringResource(R.string.mb_status_not_installed)
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.size(7.dp).clip(CircleShape).background(dot))
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            listOfNotNull(word, sizeBytes?.let(::addonSize)).joinToString(" · "),
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    (unsupportedNote ?: note)?.let {
+                        Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+                when {
+                    progress != null -> StudioOutlinedButton(onClick = onCancel) { Text(stringResource(R.string.cancel)) }
+                    installed && onUse != null -> StudioButton(onClick = onUse, enabled = LocalUseEnabled.current ?: !busy) {
+                        Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(stringResource(R.string.use))
+                    }
+                    installed || onInstall == null -> {}
+                    queued -> QueuedButton(onInstall)
+                    else -> StudioOutlinedButton(onClick = onInstall, enabled = !busy || queueable) {
+                        Text(stringResource(if (partial) R.string.repair else R.string.download))
+                    }
+                }
+            }
+            progress?.let { p ->
+                if (p.total > 0) {
+                    LinearProgressIndicator(progress = { p.fraction }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp, end = 8.dp))
+                } else {
+                    LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 8.dp, end = 8.dp))
+                }
+                val phase = com.abrah.nightmare.phaseText(androidx.compose.ui.platform.LocalContext.current, p.phase)
+                Text(
+                    if (p.total > 0) sizeOfTotal(p.done, p.total) + " · " + phase else phase,
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            why?.let { WhyRow(it) }
+        }
+    }
+}
+
+/** ⚠ An add-on can be 30 MB or 8 GB: MB under a gigabyte, GB over it. */
+internal fun addonSize(bytes: Long): String =
+    if (bytes >= 1L shl 30) gb2(bytes) else "${bytes shr 20} MB"
+
+/**
+ * ⭐ How far a download is, counted as its card counts the whole ([gb2], [addonSize]): the popup said 0.9 GB, the card 0.98 GB
+ * and the progress 1007 MB of one file. [gb]: a checkpoint, whose card is in GB at any size.
+ */
+internal fun progressSizes(done: Long, total: Long, gb: Boolean = false): Pair<String, String> =
+    if (gb || total >= 1L shl 30) gb2(done).removeSuffix(" GB") to gb2(total) else "${done shr 20}" to "${total shr 20} MB"
+
+@Composable
+internal fun sizeOfTotal(done: Long, total: Long, gb: Boolean = false): String =
+    progressSizes(done, total, gb).let { (a, b) -> stringResource(R.string.size_of_total, a, b) }
+
+/** ⭐ A family page's header: back, the family's name, its count, its note. */
+@Composable
+internal fun FamilyHeader(family: Family, count: Int, note: String, onBack: () -> Unit) = PageHeader(
+    pageLabel(family),
+    stringResource(if (family.isModern()) R.string.mb_group_dit else R.string.mb_group_classic) +
+        " · " + stringResource(R.string.mb_models_count, count),
+    familyColor(family), note, onBack,
+)
+
+/** ⭐ The header of any page the Family menu opens: a family's, and Music's. */
+@Composable
+internal fun PageHeader(title: String, subtitle: String, color: Color, note: String, onBack: () -> Unit) {
+    Column(Modifier.fillMaxWidth()) {
+        BackRow(title, subtitle, onBack) {
+            Box(Modifier.padding(end = 8.dp).size(12.dp).clip(CircleShape).background(color))
+        }
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+        ) {
+            Text(
+                note,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(16.dp),
+            )
+        }
+        Spacer(Modifier.height(4.dp))
+    }
+}
+
+/**
+ * ⭐ The top of a page one level into a browser — a family's models, one LoRA:
+ * arrow, title, a quiet line under it. Shared so the two cannot drift.
+ * ⭐ The WHOLE row is Back, not just the 48dp arrow: the user missed it on the
+ * first tap (2026-10-06) and asked for a bigger target.
+ */
+@Composable
+internal fun BackRow(
+    title: String,
+    subtitle: String?,
+    onBack: () -> Unit,
+    trailing: @Composable () -> Unit = {},
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = 64.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(onClickLabel = stringResource(R.string.mb_back), onClick = onBack),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(56.dp), contentAlignment = Alignment.Center) {
+            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.mb_back))
+        }
+        Column(Modifier.weight(1f)) {
+            Text(
+                title,
+                style = MaterialTheme.typography.titleLarge,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (subtitle != null) {
+                Text(
+                    subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        trailing()
+    }
+}
+
+/**
+ * ⭐ A pill that opens a list — the [Pill] look, outlined, with ▾. For a choice
+ * that sits in a row of pills but has too many words to be pills itself
+ * (the LoRA browser's sort order).
+ */
+@Composable
+internal fun <T> PillMenu(
+    items: List<T>,
+    selected: T,
+    label: @Composable (T) -> String,
+    modifier: Modifier = Modifier,
+    onSelect: (T) -> Unit,
+) {
+    var open by remember { mutableStateOf(false) }
+    Box(modifier) {
+        Surface(
+            onClick = { open = true },
+            shape = RoundedCornerShape(50),
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        ) {
+            Row(
+                Modifier.padding(start = 16.dp, end = 8.dp, top = 9.dp, bottom = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    label(selected),
+                    style = MaterialTheme.typography.labelLarge,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                Icon(Icons.Filled.ArrowDropDown, contentDescription = null, modifier = Modifier.size(20.dp))
+            }
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            for (k in items) {
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            label(k),
+                            color = if (k == selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                        )
+                    },
+                    onClick = { open = false; onSelect(k) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun subLabel(s: SubKind): String = stringResource(
+    when (s) {
+        SubKind.ALL -> R.string.mb_kind_all
+        SubKind.BASE -> R.string.mb_sub_base
+        SubKind.INPAINT -> R.string.mb_kind_inpaint
+        SubKind.COMMUNITY -> R.string.mb_sub_community
+        SubKind.IMPORTED -> R.string.mb_sub_imported
+    },
+)
+
+/** ⭐ Audit A13-9: the chip that filters: [chosen] while its kind still has a model here ([offered]), else All. */
+internal fun subShown(chosen: SubKind, offered: List<SubKind>): SubKind = if (chosen in offered) chosen else SubKind.ALL

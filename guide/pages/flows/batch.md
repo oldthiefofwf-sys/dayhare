@@ -1,0 +1,45 @@
+# Batching
+
+*Run a flow many times with one setting varied each time, or two as a grid.*
+
+Use it to try eight seeds of the same prompt, find the right CFG, or compare step counts
+side by side.
+
+## Steps
+
+1. Open the flow and tap the generator node.
+2. Beside **Seed**, **Steps**, **CFG**, **Denoise** or **Scheduler** there is a small
+   **bars icon** (Seed, CFG and Scheduler are under **Scheduler, seed and CFG**: tap it to open it).
+   Tap the icon: a **Batch** window opens for that setting.
+3. Choose what to try, from 2 to 10 values:
+
+    | setting | what you choose |
+    |---|---|
+    | **Seed** | how many pictures; each gets a new random seed |
+    | **Steps**, **CFG**, **Denoise** | sliders for **from**, **to** and **step** |
+    | **Scheduler** | tap the ones to compare |
+
+    Underneath, the window shows how many runs that makes.
+4. Tap **Arm**, then **Run** as usual. The setting's icon turns violet while it is armed. To stop batching it, tap the
+   icon again and choose **Release**.
+
+## A different prompt for each picture
+
+Tap the **prompt** node. On the **Prompt** box's top edge there is the same **bars icon**. Tap it and write up to 10
+prompts, **one per line** (a prompt's own commas are fine). Each picture takes the next prompt; the negative and every
+other setting stay as they are. The pictures are labelled `prompt 1`, `prompt 2` and so on. A prompt batch combines with
+one other setting, such as 5 prompts × 2 seeds = 10 pictures.
+
+Arm **two** settings and the batch runs every combination, a grid such as 3 CFG values ×
+4 step counts = 12 pictures.
+
+While it runs, the bar shows `batch 3 of 12`. **Stop after this one** finishes the current
+picture and stops.
+
+Every batch you set is listed on the run bar with a **✕** that releases it, and **Reset node**
+releases the batches on that node.
+
+## Where the pictures go
+
+Every run is kept in **Results**, grouped as one card, each picture with the exact flow that
+made it, so the one you like can be reopened with its settings and seed.

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Kept in step with ui/Accents.kt DayharePalette's page. Two homes for one value is a
+         doc-rule violation, but Android needs the XML one before Compose runs. -->
+    <color name="surface">#E4F1FC</color>
+    <!-- The launcher icon's ground (tools/build_dayhare_icon.py). -->
+    <color name="icon_sky">#3E9BE6</color>
+</resources>

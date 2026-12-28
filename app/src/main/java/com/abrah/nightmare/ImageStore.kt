@@ -1,0 +1,236 @@
+package com.abrah.nightmare
+
+import android.graphics.Bitmap
+import java.io.ByteArrayOutputStream
+import java.nio.ByteBuffer
+import java.security.MessageDigest
+
+/**
+ * The app-side half of "handles, not buffers" (docs/ARCHITECTURE.md §6).
+ *
+ * ⭐ A plugin node never receives pixels. It receives an id, passes it to a host
+ * op, and gets another id back — so a 512² image crosses the JS boundary as ~40
+ * bytes of JSON rather than 780 KB of array, and the sandbox costs nothing.
+ * Latents and conditionings live in the backend's own table; images live here,
+ * because image ops are app-side and never touch the backend (§3).
+ *
+ * ⚠⚠ Ids are CONTENT ADDRESSES — a SHA of the actual pixels, not a counter.
+ * That is what makes the executor's cache work across recomputation: two runs
+ * that produce the same image produce the same id, so everything downstream of
+ * them stays cached. A counter would make every re-run look like new data and
+ * quietly turn the cache off.
+ */
+class ImageStore(val limit: Int = 12) {
+
+    private class Entry(val bitmap: Bitmap, var png: ByteArray?) {
+        /** ⚠ Read once: a bitmap recycled later reports 0, and the total would drift up. */
+        private val pixels = bitmap.allocationByteCount.toLong()
+        val bytes: Long get() = pixels + (png?.size ?: 0)
+    }
+
+    /** Access-ordered: the least recently *used* is the one that goes. */
+    private val entries = LinkedHashMap<String, Entry>(16, 0.75f, true)
+
+    /** ⚠ Pixels plus cached PNG bytes of every entry, kept in step on each put, png, remove and eviction. */
+    private var held = 0L
+
+    val size: Int get() = synchronized(entries) { entries.size }
+
+    /** ⭐ What the store holds, in bytes ([trimTo]). */
+    val bytes: Long get() = synchronized(entries) { held }
+
+    /**
+     * @param id an id the caller already knows to be a content address for
+     *   these pixels — the backend's `rgb_sha` for a decoded image. ⚠ Pass it
+     *   when you have it: hashing 1 MB of pixels costs milliseconds, and the
+     *   backend already paid for that hash.
+     */
+    fun put(bitmap: Bitmap, png: ByteArray? = null, id: String? = null): String {
+        val key = id ?: ("img_" + hashPixels(bitmap))
+        synchronized(entries) {
+            val e = Entry(bitmap, png)
+            entries.put(key, e)?.let { held -= it.bytes }
+            held += e.bytes
+            // ⚠ Bounded, and it has to be: a 512² ARGB bitmap is 1 MB of heap
+            // and a canvas will hold many more nodes than this. An unbounded
+            // store on a device that runs for hours is a leak nobody notices
+            // until the app is killed mid-render.
+            while (entries.size > limit) {
+                val it = entries.values.iterator()
+                held -= it.next().bytes
+                it.remove()
+            }
+        }
+        return key
+    }
+
+    fun get(id: String): Bitmap? = synchronized(entries) { entries[id]?.bitmap }
+
+    /** ⭐ Forget [id]: its pixels are on disk ([LookCache]) and not on screen. */
+    fun remove(id: String) { synchronized(entries) { entries.remove(id)?.let { held -= it.bytes } } }
+
+    /**
+     * ⭐ Drops the least recently used entries not in [keep] until the store holds at most
+     * [budgetBytes]; returns how many went. The count bound alone let a dozen 4096 px upscales
+     * (64 MB each, plus their PNG) stay in the app across runs.
+     *
+     * ⚠⚠ BETWEEN runs only, never from [put]: a step whose input was dropped mid-run fails, or
+     * returns that input unchanged and skips its work. At a Run's start the executor prunes its
+     * cache against this store, so a node whose picture went simply runs again.
+     */
+    fun trimTo(budgetBytes: Long, keep: Set<String>): Int = synchronized(entries) {
+        var dropped = 0
+        val it = entries.entries.iterator()
+        while (held > budgetBytes && it.hasNext()) {
+            val (id, e) = it.next()
+            if (id in keep) continue
+            held -= e.bytes
+            it.remove()
+            dropped++
+        }
+        dropped
+    }
+
+    operator fun contains(id: String): Boolean = synchronized(entries) { entries.containsKey(id) }
+
+    /**
+     * The PNG bytes, encoded on first ask and then remembered.
+     *
+     * ⚠ Lazy because most images never need to be bytes: an intermediate in a
+     * graph is decoded, resized and consumed without anything ever asking for a
+     * file. Encoding every one eagerly would add ~20 ms per node for nothing.
+     */
+    fun png(id: String): ByteArray? = synchronized(entries) {
+        val e = entries[id] ?: return null
+        e.png?.let { return it }
+        val out = ByteArrayOutputStream(64 * 1024)
+        e.bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+        return out.toByteArray().also { e.png = it; held += it.size }
+    }
+
+    fun clear() = synchronized(entries) { entries.clear(); held = 0L }
+
+    /**
+     * PNG (or JPEG, or whatever BitmapFactory knows) bytes to a bitmap.
+     *
+     * ⚠ Here rather than at each call site so that "what config do decoded
+     * images have" has one answer. [hashPixels] depends on it: a HARDWARE
+     * bitmap cannot be hashed at all, so the day someone adds
+     * `inPreferredConfig` for speed, this is the place the consequence is
+     * written down.
+     */
+    /**
+     * @param maxEdge when > 0, the longest edge the result may have. ⚠⚠ A
+     *   MEMORY limit, not a quality one, and it is applied with `inSampleSize`
+     *   so the full-size bitmap is never allocated in the first place: a 12 MP
+     *   photo is ~48 MB as ARGB_8888, this store holds a dozen images, and
+     *   [hashPixels] copies the whole buffer to content-address it. ⚠ Powers of
+     *   two only, which is all `inSampleSize` honours, so the result is at most
+     *   [maxEdge] and never less than half of it.
+     */
+    fun decode(bytes: ByteArray, maxEdge: Int = 0): Bitmap? {
+        if (maxEdge <= 0) {
+            return android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.let { upright(it, bytes) }
+        }
+        val probe = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, probe)
+        var sample = 1
+        // ⚠ Compares the LONG edge, so a panorama is sampled by the dimension
+        // that would actually blow the budget.
+        while (maxOf(probe.outWidth, probe.outHeight) / sample > maxEdge) sample *= 2
+        return android.graphics.BitmapFactory.decodeByteArray(
+            bytes, 0, bytes.size,
+            android.graphics.BitmapFactory.Options().apply { inSampleSize = sample },
+        )?.let { upright(it, bytes) }
+    }
+
+    /**
+     * ⭐⭐ The picture the right way up — its EXIF orientation applied.
+     *
+     * ⚠⚠ A camera writes the sensor's pixels as they came off it and a TAG saying
+     * "turn this 90° to view it"; every gallery honours the tag, and
+     * `BitmapFactory` does not. So a portrait photo loaded sideways here while
+     * looking upright everywhere else (seen on the phone 2026-09-17). ⚠ Neither
+     * DreamUI nor local-dream handles it, so there was nothing to copy.
+     * ⚠ No tag (every PNG the backend returns) costs one header parse and
+     * returns the bitmap untouched.
+     */
+    internal fun upright(bmp: Bitmap, bytes: ByteArray): Bitmap {
+        val orientation = try {
+            android.media.ExifInterface(java.io.ByteArrayInputStream(bytes))
+                .getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION, android.media.ExifInterface.ORIENTATION_NORMAL)
+        } catch (e: Exception) {
+            return bmp
+        }
+        val m = android.graphics.Matrix()
+        when (orientation) {
+            android.media.ExifInterface.ORIENTATION_ROTATE_90 -> m.postRotate(90f)
+            android.media.ExifInterface.ORIENTATION_ROTATE_180 -> m.postRotate(180f)
+            android.media.ExifInterface.ORIENTATION_ROTATE_270 -> m.postRotate(270f)
+            android.media.ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> m.postScale(-1f, 1f)
+            android.media.ExifInterface.ORIENTATION_FLIP_VERTICAL -> m.postScale(1f, -1f)
+            android.media.ExifInterface.ORIENTATION_TRANSPOSE -> { m.postRotate(90f); m.postScale(-1f, 1f) }
+            android.media.ExifInterface.ORIENTATION_TRANSVERSE -> { m.postRotate(270f); m.postScale(-1f, 1f) }
+            else -> return bmp
+        }
+        return Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, m, true)
+    }
+
+    companion object {
+        /**
+         * ⭐ What the store may hold between runs ([trimTo]): 256 MB, or 128 MB on an 8 GB class phone,
+         * where the backend's model needs the room. 0 (unknown, the JVM tests) is the larger.
+         */
+        fun budgetFor(totalRamBytes: Long): Long =
+            if (totalRamBytes in 1 until Prefs.RAM_12GB_CLASS_BYTES) 128L shl 20 else 256L shl 20
+
+        /**
+         * ⚠ Hashes the PIXELS, not the PNG. Two encoders can produce different
+         * bytes for the same image (and Android's own encoder is free to change
+         * between releases), which would make the id depend on the compressor
+         * rather than on the picture.
+         *
+         * ⚠⚠ The SHAPE goes in first, and it has to. `copyPixelsToBuffer`
+         * writes rows end to end with no geometry, so a 2x8 and an 8x2 solid
+         * bitmap produce byte-identical buffers -- and a mask IS a solid
+         * bitmap. Without the dimensions the two collide onto one id, the
+         * second `put` evicts the first, and a node downstream is handed a
+         * correctly-cached image of the wrong shape with nothing raising an
+         * error. Found by ImageStoreTest.shapeIsPartOfTheAddress.
+         */
+        /**
+         * ⭐ PNG bytes for a bitmap that is NOT in the store, and must not be.
+         *
+         * ⚠⚠ The fused sampler makes three or four intermediates per run (the
+         * framed photo, the mask, the cut of each). Putting them in the store to
+         * get at their bytes would evict every other node's picture from a
+         * cache bounded at twelve — the canvas would go blank around whichever
+         * node was rendering.
+         */
+        fun encodePng(bitmap: Bitmap): ByteArray {
+            val out = ByteArrayOutputStream(64 * 1024)
+            bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+            return out.toByteArray()
+        }
+
+        fun hashPixels(bitmap: Bitmap): String {
+            // ⚠ A HARDWARE-config bitmap has no readable pixels at all and
+            // throws here. Nothing in this app makes one today, so this is a
+            // guard against a future decode option rather than a live case --
+            // and it fails with a sentence rather than an IllegalStateException
+            // from deep inside Bitmap.
+            require(bitmap.config != Bitmap.Config.HARDWARE) {
+                "cannot hash a HARDWARE bitmap: its pixels are not readable"
+            }
+            val buf = ByteBuffer.allocate(bitmap.byteCount)
+            bitmap.copyPixelsToBuffer(buf)
+            val md = MessageDigest.getInstance("SHA-256")
+            // ⚠ The config too: the same picture at RGB_565 and ARGB_8888 has
+            // different pixels *and* a different byteCount, so it is already a
+            // different address -- but naming it here says that is deliberate.
+            md.update("${bitmap.width}x${bitmap.height}:${bitmap.config}\u001F".toByteArray())
+            val d = md.digest(buf.array())
+            return d.joinToString("") { "%02x".format(it) }.take(16)
+        }
+    }
+}

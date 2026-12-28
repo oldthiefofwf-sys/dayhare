@@ -1,0 +1,348 @@
+package com.abrah.nightmare.npu
+
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
+import com.abrah.nightmare.BackendHost
+import com.abrah.nightmare.BackendProcess
+import com.abrah.nightmare.DeviceProbe
+import com.abrah.nightmare.Graph
+import com.abrah.nightmare.GraphRun
+import com.abrah.nightmare.HarnessOps
+import com.abrah.nightmare.LoraLibrary
+import com.abrah.nightmare.LoraNotes
+import com.abrah.nightmare.Node
+import com.abrah.nightmare.OpHost
+import com.abrah.nightmare.Ops
+import com.abrah.nightmare.Source
+import com.abrah.nightmare.canvas.Workflow
+import com.abrah.nightmare.copyWhole
+import java.io.File
+import java.io.RandomAccessFile
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+
+/**
+ * ⭐ Audit A12-5, the second reader's 2, 3, 4 and 8: whole Runs ([HarnessOps.runWorkflow], the node, its frame files) with
+ * only the engine stood in for. Every encode fails here, as on a full disk: a folder sits where the MP4 goes.
+ */
+@RunWith(RobolectricTestRunner::class)
+class ClipRunTest {
+    private val ctx: Context = ApplicationProvider.getApplicationContext()
+    private val video = File(ctx.cacheDir, "video")
+    private val warned = mutableListOf<String>()
+    private val seeds = mutableListOf<Long>()
+    private val sizes = mutableListOf<Pair<Int, Int>>()
+    private var onSay: (String) -> Unit = {}
+    private var reachable = true
+    private var relaunches = 0
+    private var onVideo: (raw: File) -> Unit = {}
+    /** Frames the engine says it made beyond the ones in its file. */
+    private var tooMany = 0
+
+    private val ops = HarnessOps(ctx, object : HarnessOps.Sink { override fun say(text: String, bad: Boolean) { onSay(text) } }).apply {
+        relaunch = { relaunches++; true }
+        host = object : OpHost by BackendHost {
+            override suspend fun residentHandles(): Set<String>? = if (reachable) emptySet() else null
+            override suspend fun video(
+                prompt: String, negative: String, width: Int, height: Int, frames: Int, fps: Int,
+                seed: Long, steps: Int, sampleMethod: String, sigmas: List<Double>, tilingArgs: String,
+                out: String, startPng: ByteArray?, loras: List<Pair<String, Double>>,
+                onProgress: (Ops.Progress) -> Unit, vaeTileSize: Int, controlVideo: String?, refPng: ByteArray?,
+            ): Ops.Result<Ops.Clip> {
+                seeds += seed
+                sizes += width to height
+                RandomAccessFile(out, "rw").use { it.setLength(20L + frames * width * height * 3L) }
+                File(out).let { raw -> File(raw.parentFile, "clip_" + raw.name.replace(".nmv", ".mp4")).mkdirs() }
+                val pcm = File("$out.pcm").takeIf { sampleMethod == "euler" }?.apply {
+                    writeBytes(ByteBuffer.allocate(20 + 4 * 480).order(ByteOrder.LITTLE_ENDIAN).put("NMA1".toByteArray()).putInt(48000).putInt(1).putLong(480).array())
+                }
+                onVideo(File(out))
+                return Ops.Result.Ok(Ops.Clip(out, frames + tooMany, width, height, fps, 1L, audioPath = pcm?.path))
+            }
+        }
+    }
+
+    @Before @After
+    fun clean() {
+        video.deleteRecursively()
+        BackendProcess.lorasDir(ctx).deleteRecursively()
+        RunResume.clear(ctx)
+        DeviceProbe.measuredForTest(null)
+        process(null)
+    }
+
+    private fun process(p: Process?) = BackendProcess::class.java.getDeclaredField("process").run { isAccessible = true; set(BackendProcess, p) }
+
+    private fun flow(type: String = WanVideoNode.name, params: Map<String, String> = emptyMap()) = Workflow(
+        Graph(listOf(
+            Node("p", "core.prompt", mapOf("prompt" to "a red fox")),
+            Node("v", type, mapOf("seed" to "0", "seconds" to "1", "width" to "480", "height" to "480") + params, mapOf("prompt" to Source("p", "prompt"))),
+        )),
+        emptyMap(),
+    )
+
+    private fun run(w: Workflow = flow(), fresh: Boolean = false): GraphRun = runBlocking {
+        warned.clear()
+        ops.runWorkflow(w, onWarn = { _, t -> warned += t }, freshNextTime = fresh)
+    }
+
+    private fun promised() = warned.any { "frames are kept for a day" in it }
+
+    @Test
+    fun aRunThatStopsBeforeTheClipLeavesItsFramesToTheNext() {
+        val first = run()
+        assertTrue(first.error, first.failed == 1 || first.error != null)
+        assertTrue("$warned", promised())
+        assertEquals(1, seeds.size)
+        // ⚠ The finishing Run stops before it reaches the clip.
+        reachable = false
+        assertNotEquals(null, run().error)
+        reachable = true
+        run()
+        assertEquals("the frames were found: nothing was rendered again", 1, seeds.size)
+        assertTrue(promised())
+    }
+
+    @Test
+    fun aClipWithOnlyItsEncodeLeftRestartsNoBackend() {
+        DeviceProbe.measuredForTest(DeviceProbe.Caps(arch = 75, vtcmMb = 8, measured = true, soc = "SM8650", ramBytes = 12L shl 30))
+        process(ProcessBuilder("java", "-version").start().also { it.waitFor() })
+        run()
+        val before = relaunches
+        run()
+        assertEquals("one for the graph's key at most, none for the clip", 1, seeds.size)
+        assertTrue("$before then $relaunches", relaunches - before <= 1)
+        assertTrue(promised())
+    }
+
+    /** ⭐ Clean temp files, or Android, empties the cache while the backend stays up: every later clip failed on an 8 Gen 1. */
+    @Test
+    fun aClipOnTheGen1FindsItsWorkFolderAfterTheCacheWasCleaned() {
+        DeviceProbe.measuredForTest(DeviceProbe.Caps(arch = 69, vtcmMb = 8, measured = true, soc = "SM8450", ramBytes = 12L shl 30))
+        val work = File(ctx.cacheDir, "hexanima-wan")
+        val there = mutableListOf<Boolean>()
+        // Gone again after every request: each part needs it too.
+        onVideo = { there += work.isDirectory; work.deleteRecursively() }
+        work.deleteRecursively()
+        run()
+        run(flow(params = mapOf(WanParts.PARTS to "2", "seed" to "5")))
+        assertEquals(listOf(true, true, true), there)
+    }
+
+    @Test
+    fun aSizeTooLargeForTheGen1NamesOneAPersonKnows() {
+        DeviceProbe.measuredForTest(DeviceProbe.Caps(arch = 69, vtcmMb = 8, measured = true, soc = "SM8450", ramBytes = 12L shl 30))
+        val r = run(flow(params = mapOf("width" to "1280", "height" to "704")))
+        assertTrue(r.error, "limit of 832x480 worth of pixels" in r.error.orEmpty())
+    }
+
+    /** ⭐ A saved flow may hold a size from before Turbo had a lowest one: Run raises it, in its shape. */
+    @Test
+    fun aClipSavedAtASmallerSizeIsRaisedAtRun() {
+        run(flow(params = mapOf("width" to "320", "height" to "320")))
+        run(flow(params = mapOf("width" to "640", "height" to "352")))
+        run(flow(params = mapOf("width" to "832", "height" to "480")))
+        assertEquals(listOf(480 to 480, 672 to 384, 832 to 480), sizes)
+    }
+
+    /** A run whose clip has all its frames when [stop] ends it, before its file is written. */
+    private fun stoppedAtTheEncode(stop: (kotlinx.coroutines.Job) -> Unit) = runBlocking {
+        val job = launch(start = kotlinx.coroutines.CoroutineStart.LAZY) { runCatching { ops.runWorkflow(flow()) } }
+        com.abrah.nightmare.BackendIdle.ownRun(job)
+        // ⚠ Not in [onVideo]: a run ended while the render still answers never comes to the encode.
+        var ended = false
+        onSay = { if (!ended && it.endsWith("Encoding")) {
+            stop(job)
+            val end = System.nanoTime() + 5_000_000_000L
+            while (job.isActive && System.nanoTime() < end) Thread.sleep(5)
+            ended = !job.isActive
+        } }
+        job.join()
+        onSay = {}
+        assertTrue("ended at the encode", ended)
+    }
+
+    /** ⭐ Closing the app is an interruption: minutes of frames wait for the next Run. A person's own Cancel lets them go. */
+    @Test
+    fun theAppClosedAtTheEncodeKeepsTheFrames() {
+        com.abrah.nightmare.BackendIdle.resetForTest()
+        stoppedAtTheEncode { com.abrah.nightmare.BackendIdle.exited("removed from recents") }
+        assertEquals("the frames and what vouches for them", 2, video.list().orEmpty().count { it.endsWith(".nmv") || it.endsWith(".parts") })
+        assertFalse("over with that run", com.abrah.nightmare.BackendIdle.closedRun)
+        run()
+        assertEquals("straight to the encode, with the seed it rolled", 1, seeds.size)
+    }
+
+    @Test
+    fun aCancelAtTheEncodeKeepsNothing() {
+        com.abrah.nightmare.BackendIdle.resetForTest()
+        stoppedAtTheEncode { it.cancel() }
+        assertEquals(emptyList<String>(), video.list().orEmpty().filter { it.endsWith(".nmv") || it.endsWith(".parts") })
+        run()
+        assertEquals(2, seeds.size)
+    }
+
+    @Test
+    fun aBatchOverSeedsPromisesNothingAndKeepsNoFrames() {
+        run(flow(params = mapOf("seed" to "77")), fresh = true)
+        assertFalse("$warned", promised())
+        assertEquals(emptyList<String>(), video.list().orEmpty().filter { it.endsWith(".nmv") || it.endsWith(".parts") })
+        // A typed seed on a plain Run comes back by itself: promised.
+        run(flow(params = mapOf("seed" to "77")))
+        assertTrue(promised())
+        run(flow(params = mapOf("seed" to "77")))
+        assertEquals(listOf(77L, 77L), seeds)
+    }
+
+    /** ⚠ An empty or unreadable marker (a full disk) is no resume point: no promise. */
+    @Test
+    fun aMarkerThatCouldNotBeWrittenPromisesNothing() {
+        onVideo = { raw -> File(raw.path.replace(".nmv", ".parts")).mkdirs() }
+        run()
+        assertFalse("$warned", promised())
+    }
+
+    /** ⚠ The parts' sound is joined after the last part and before the encode: a full disk there lost the seeds. */
+    @Test
+    fun aFailureJoiningThePartsSoundKeepsTheClip() {
+        onVideo = { raw -> File(raw.parentFile, raw.name.replace(Regex("_p\\d+\\.nmv"), ".nmv.pcm")).mkdirs() }
+        val w = flow(H3Node.name, mapOf(WanParts.PARTS to "2", "width" to "384", "height" to "384", "seconds" to "0.9"))
+        val r = run(w)
+        assertEquals(r.error, 2, seeds.size)
+        assertTrue("${r.error} $warned", promised())
+        run(w)
+        assertEquals(2, seeds.size)
+    }
+
+    /** ⭐ Audit A05-4: the first render rewrites an F32 LoRA in place; the same file downloaded again is still the same one. */
+    @Test
+    fun aLoraRewrittenByARenderKeepsItsNoteWhenItComesBack() {
+        val dir = BackendProcess.lorasDir(ctx).apply { mkdirs() }
+        val f = File(dir, "style.safetensors")
+        fun file(fill: Byte): ByteArray {
+            val json = """{"a.lora_down.weight":{"dtype":"F32","shape":[2,2],"data_offsets":[0,16]}}""".toByteArray()
+            return ByteBuffer.allocate(8 + json.size + 16).order(ByteOrder.LITTLE_ENDIAN).putLong(json.size.toLong()).put(json).put(ByteArray(16) { fill }).array()
+        }
+        fun land(b: ByteArray) { val was = LoraLibrary.held(ctx, f); copyWhole(f) { b.inputStream() }; LoraLibrary.landed(ctx, f, was) }
+        land(file(1))
+        LoraNotes.write(dir, f.name, "my trigger")
+        run(flow(params = mapOf(com.abrah.nightmare.SdSampler.LORAS to "style.safetensors@0.8")))
+        assertFalse("the render rewrote it", f.readBytes().contentEquals(file(1)))
+        // The same file over it, without a Delete.
+        land(file(1))
+        assertEquals("my trigger", LoraNotes.read(dir)[f.name])
+        run(flow(params = mapOf(com.abrah.nightmare.SdSampler.LORAS to "style.safetensors@0.8", "seconds" to "2")))
+        LoraLibrary.leaving(ctx, f); f.delete()
+        land(file(1))
+        assertEquals("after a Delete too", "my trigger", LoraNotes.read(dir)[f.name])
+        // ⚠ After a render rewrote it once more: what the rewrite carries over is what tells the two apart.
+        run(flow(params = mapOf(com.abrah.nightmare.SdSampler.LORAS to "style.safetensors@0.8", "seconds" to "3")))
+        land(file(2))
+        assertEquals("another file starts clean", null, LoraNotes.read(dir)[f.name])
+    }
+
+    /** A flow of one part, from a photo or from words, whose engine writes a clip that gets darker frame by frame. */
+    private fun darkening(picture: Boolean, vararg params: Pair<String, String>): Workflow {
+        onVideo = { raw ->
+            val bytes = 480 * 480 * 3
+            RandomAccessFile(raw, "rw").use { f ->
+                for (k in 0 until ((f.length() - 20) / bytes).toInt()) {
+                    f.seek(20 + k.toLong() * bytes)
+                    f.write(ByteArray(bytes) { i -> (150 - k + (i / 3) % 17).toByte() })
+                }
+            }
+        }
+        val w = flow(params = mapOf("seed" to "5") + params)
+        if (!picture) return w
+        val photo = File(ctx.filesDir, "start.png")
+        photo.outputStream().use { android.graphics.Bitmap.createBitmap(480, 480, android.graphics.Bitmap.Config.ARGB_8888).compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+        return w.copy(graph = Graph(w.graph.nodes.map { if (it.id == "v") it.copy(inputs = it.inputs + ("image" to Source("i", "image"))) else it } +
+            Node("i", com.abrah.nightmare.LoadImageNode.name, mapOf("uri" to photo.path))))
+    }
+
+    /** The mean of the kept frame file's first and last frame. */
+    private fun ends(): Pair<Float, Float> {
+        val raw = video.listFiles().orEmpty().single { it.name.endsWith(".nmv") }
+        val buf = ByteArray(480 * 480 * 3)
+        return RandomAccessFile(raw, "r").use { f ->
+            fun mean(at: Long): Float { f.seek(at); f.readFully(buf); return WanParts.stats(buf, 1).mean[1] }
+            mean(20) to mean(raw.length() - buf.size)
+        }
+    }
+
+    /** ⭐ One part from a picture ends in its first frame's colours, and a second Run that finds the frames does not hold them again. */
+    @Test
+    fun aPartFromAPictureIsHeldOnce() {
+        val w = darkening(picture = true)
+        run(w)
+        assertEquals("$warned", 1, seeds.size)
+        val (first, last) = ends()
+        assertEquals(first, last, 3f)
+        assertEquals(true, com.abrah.nightmare.RunFacts.snapshot().parts.last().coloursHeld)
+        val made = video.listFiles().orEmpty().single { it.name.endsWith(".nmv") }.readBytes()
+        run(w)
+        assertEquals("the frames were found", 1, seeds.size)
+        assertTrue(made.contentEquals(video.listFiles().orEmpty().single { it.name.endsWith(".nmv") }.readBytes()))
+    }
+
+    @Test
+    fun aPartFromAPictureWithTheSwitchOffIsTheModelsOwn() {
+        run(darkening(picture = true, WanParts.KEEP_COLOURS to "false"))
+        val (first, last) = ends()
+        assertTrue("$first to $last", first - last > 20)
+        assertEquals(false, com.abrah.nightmare.RunFacts.snapshot().parts.last().coloursHeld)
+    }
+
+    @Test
+    fun aPartFromWordsIsTheModelsOwn() {
+        run(darkening(picture = false))
+        val (first, last) = ends()
+        assertTrue("$first to $last", first - last > 20)
+        assertEquals(null, com.abrah.nightmare.RunFacts.snapshot().parts.last().coloursHeld)
+    }
+
+    /** ⚠⚠ A hold that stopped half way leaves neither frames nor the marker that vouches for them: the next Run renders again. */
+    @Test
+    fun aHoldThatFailsLeavesNothingBehind() {
+        val w = darkening(picture = true)
+        tooMany = 1
+        val r = run(w)
+        assertTrue(r.error, r.failed == 1 || r.error != null)
+        assertFalse("$warned", promised())
+        assertEquals(emptyList<String>(), video.list().orEmpty().filter { it.endsWith(".nmv") || it.endsWith(".parts") })
+        tooMany = 0
+        run(w)
+        assertEquals("rendered again", 2, seeds.size)
+        val (first, last) = ends()
+        assertEquals("and held", first, last, 3f)
+    }
+
+    /** ⚠ Held and not held are two clips: the switch turned off must not find the held frames. */
+    @Test
+    fun theSwitchMakesAnotherClip() {
+        run(darkening(picture = true))
+        run(darkening(picture = true, WanParts.KEEP_COLOURS to "false"))
+        assertEquals(2, seeds.size)
+        assertEquals(2, video.list().orEmpty().count { it.endsWith(".nmv") })
+    }
+
+    /** ⚠ Both in-place rewriters, wherever they are called: one outside [LoraLibrary.rewriting] loses notes again. */
+    @Test
+    fun everyInPlaceRewriteKeepsTheMark() {
+        val calls = File("src/main/java").walkTopDown().filter { it.extension == "kt" }.flatMap { it.readLines() }
+            .filter { Regex("Lora(Clean|Kohya)\\.ensure\\(").containsMatchIn(it) }.toList()
+        assertEquals(4, calls.size)
+        assertTrue("$calls", calls.all { "rewriting" in it })
+    }
+}

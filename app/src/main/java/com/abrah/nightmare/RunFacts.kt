@@ -1,0 +1,283 @@
+package com.abrah.nightmare
+
+/**
+ * ⭐⭐ What the last run really used, model by model: the ONE source of both logs (walkthrough 1.6.424, items 7 and 10).
+ *
+ * - The LIVE log (the lines on the frame while a run goes) opens each model with [Part.line], one format for every family:
+ *   `Krea 2 · NPU INT8 · 1024x1024 · 8 steps · cfg 1 · seed 42`. ⚠ It never shows an engine's own lines.
+ * - The FULL log ([ErrorReport]) prints [Part.full] (engine, memory) and every engine line kept by [engineLine].
+ *
+ * ⚠ Why an object of its own: the report used to name [BackendProcess.lastModelId], so a song's report said it ran the last
+ * PICTURE model and carried that model's backend log, with nothing of the music engine's.
+ *
+ * ⚠ One run at a time ([RunLock]); [begin] starts it. The engines' reader threads write here too, hence the locks.
+ */
+object RunFacts {
+
+    /** One model of a run. [modelId] is a catalogue id, null for what is not in the catalogue (music, an upscaler). */
+    data class Part(
+        val model: String,
+        /** "NPU", "NPU INT8", "GPU", "CPU": the Run on names. Null when unknown (a test's host, no launch yet). */
+        val where: String? = null,
+        /** Size or length, steps, seed and the rest, in the order they are read. */
+        val params: List<String> = emptyList(),
+        val modelId: String? = null,
+        /** The engine build, as the app pins it. */
+        val engine: String? = null,
+        /** How the weights are held: whole or streamed, kept loaded, tiles. */
+        val memory: List<String> = emptyList(),
+        /** True when the backend server ran it: its log then belongs to this run. */
+        val backend: Boolean = false,
+        /** A DiT: the engine checks its decode for static ([decodeCheck]). */
+        val dit: Boolean = false,
+        /** ⭐ HexAnima's MOSS runner made it, which reads fewer knobs ([HexMossKnobs.told]). */
+        val hexMoss: Boolean = false,
+        /** ⭐ A one-part clip's Keep colours: held or switched off; null where the switch does nothing ([com.abrah.nightmare.npu.WanParts.holds]). */
+        val coloursHeld: Boolean? = null,
+    ) {
+        /** ⭐ The live log's line. */
+        val line: String get() = (listOfNotNull(model, where) + params).filter { it.isNotBlank() }.joinToString(" · ")
+
+        /** ⭐ The full log's lines. */
+        val full: List<String>
+            get() = listOfNotNull(
+                (listOf(modelId?.let { "$model [$it]" } ?: model) + listOfNotNull(where) + params)
+                    .filter { it.isNotBlank() }.joinToString(" · "),
+                engine?.let { "  engine: $it" },
+                memory.takeIf { it.isNotEmpty() }?.let { "  memory: " + it.joinToString("; ") },
+            )
+    }
+
+    /** What a report reads, copied under the lock. */
+    data class Snapshot(
+        val parts: List<Part> = emptyList(),
+        val decodeCheck: String? = null,
+        val engineLog: List<String> = emptyList(),
+        /**
+         * ⭐ GitHub #219: a video whose frames came out as one colour, in words: the engine's own FLAT line (`dit/250`) when it printed
+         * one that [decodeCheck] does not already hold, else what the app saw ([flatClip]); null otherwise. ⚠ Never both: said once.
+         */
+        val flatClip: String? = null,
+        /** ⭐ What each picture cost between the engine's last output and the canvas ([PictureTimes.words]). */
+        val pictureTimes: List<String> = emptyList(),
+    )
+
+    private val parts = mutableListOf<Part>()
+    private val private = LinkedHashSet<String>()
+    private val engineLog = ArrayDeque<String>()
+    private var decode: String? = null
+    private var flat: String? = null
+    private var engineFlat: String? = null
+    private val times = ArrayDeque<PictureTimes>()
+
+    /** A run starts: [graph] is the flow AS IT RAN, whose texts the report must never carry ([privateTexts]). */
+    @Synchronized
+    fun begin(graph: Graph) {
+        parts.clear()
+        engineLog.clear()
+        decode = null
+        flat = null
+        engineFlat = null
+        times.clear()
+        private.clear()
+        private += privateTexts(graph)
+    }
+
+    /** ⭐ A model starts in this run; returns its live line. */
+    @Synchronized
+    fun add(part: Part): String {
+        parts += part
+        return part.line
+    }
+
+    /** ⭐ A text the report must not carry: a score sung from the lyrics, a compiled layout. */
+    @Synchronized
+    fun keepPrivate(text: String?) {
+        if (!text.isNullOrBlank()) private += text
+    }
+
+    @Synchronized
+    fun privateTexts(): List<String> = private.toList()
+
+    /** ⚠ Pure: every text a person wrote in [graph]: prompts, lyrics, a score, a layout's boxes. */
+    fun privateTexts(graph: Graph): List<String> = graph.nodes.flatMap { n ->
+        n.params.filterKeys { k -> PRIVATE_KEYS.any { k.contains(it, ignoreCase = true) } }.values
+    }.filter { it.isNotBlank() }
+
+    private val PRIVATE_KEYS = listOf("prompt", "negative", "lyrics", "score", "caption", "layout")
+
+    /**
+     * ⭐ One line of an engine that is not the backend server (music, the in-process video): kept for the full log only.
+     * ⚠ Progress counters are left out ([counter]): a 30 s song prints 30 of them and would push its own launch out.
+     */
+    @Synchronized
+    fun engineLine(line: String) {
+        val t = line.trimEnd()
+        if (t.isBlank() || counter(t)) return
+        engineLog.addLast(PERSONAL.find(t.trimStart())?.let { it.value + " [removed]" } ?: t)
+        while (engineLog.size > ENGINE_LINES) engineLog.removeFirst()
+    }
+
+    private const val ENGINE_LINES = 300
+
+    /** ⚠ Pure: a step or token counter, or ACE-Step's list of every model file it knows. */
+    internal fun counter(line: String): Boolean = line.trimStart().let { t ->
+        t.startsWith("[ace_music.progress]") || t.startsWith("[Registry]") || COUNTER.containsMatchIn(t)
+    }
+
+    private val COUNTER = Regex("""^\[(DiT|NAR|LM-Phase\d)] Step \d+|^\[AR] \w+ \d+/\d+|^\[SheetSage] Decoding \d+/""")
+
+    /** An engine line that repeats the description or the lyrics (ACE-Step's `[Request] caption: …`, its plan's `caption: …`). */
+    private val PERSONAL = Regex("""^(\[Request] )?(caption|lyrics|text|prompt)\s*[:=]""", RegexOption.IGNORE_CASE)
+
+    /** ⭐ The engine's `decode check: …` line (`dit/159`), read as the backend prints it. */
+    @Synchronized
+    fun backendLine(line: String) {
+        // ⚠ Read whenever it comes: the backend's output is a pipe, and the line may land after the picture did.
+        ENGINE_MS.find(line)?.let { m ->
+            val ms = m.groupValues[2].toLongOrNull()
+            times.lastOrNull()?.let { if (m.groupValues[1] == "Enc") it.packMs = ms else it.sendMs = ms }
+        }
+        val at = line.indexOf(DECODE_CHECK)
+        if (at < 0) return
+        val words = line.substring(at + DECODE_CHECK.length).trim()
+        decode = words
+        // ⭐ GitHub #219, the engine's flat check (`dit/250`): kept even when a later decode check line takes [decode]'s place.
+        if (FLAT_MARK in words) engineFlat = words
+    }
+
+    private val ENGINE_MS = Regex("""^(Enc|Image send) time: (\d+)ms""")
+
+    /** ⭐ A picture is asked of the engine: what the backend prints about its delivery from here on is this one's. */
+    @Synchronized
+    fun pictureAsked() {
+        times.addLast(PictureTimes())
+        while (times.size > PICTURES) times.removeFirst()
+    }
+
+    /** ⭐ The newest picture's times, filled in under the lock; nothing when none was asked for ([begin] came in between). */
+    @Synchronized
+    fun pictureTime(set: PictureTimes.() -> Unit) {
+        times.lastOrNull()?.set()
+    }
+
+    /** ⭐ The newest picture reached the canvas: its line, once, or null when there is none to tell. */
+    @Synchronized
+    fun pictureShown(nowNanos: Long = System.nanoTime()): String? {
+        val t = times.lastOrNull()?.takeIf { it.arrivedNanos != 0L && it.shownMs == null } ?: return null
+        t.shownMs = (nowNanos - t.arrivedNanos) / 1_000_000
+        return t.words()
+    }
+
+    private const val PICTURES = 8
+
+    private const val DECODE_CHECK = "decode check: "
+
+    /** ⭐ The engine's flat-frame verdict in a decode check line (`decode check: <model> <W>x<H>: FLAT, <n> frame(s) of one colour, …`). */
+    internal const val FLAT_MARK = ": FLAT,"
+
+    /**
+     * ⭐ This run's decode was static and done once more. ⚠ Not when both passes agreed: then the picture is meant to be so.
+     * ⚠ GitHub #219: nor a FLAT line (`dit/250`): one colour is not static, and nothing was decoded again for it.
+     */
+    @Synchronized
+    fun decodedTwice(): Boolean = decode?.let { "both passes agree" !in it && FLAT_MARK !in it } == true
+
+    /**
+     * ⭐ GitHub #219: this run's video came out as one colour ([com.abrah.nightmare.npu.FlatClip]), in the report's words. ⚠ Left out
+     * of [snapshot] when the engine printed its own FLAT line ([FLAT_MARK]): the report says it once.
+     */
+    @Synchronized
+    fun flatClip(words: String) {
+        flat = words
+    }
+
+    @Synchronized
+    fun snapshot(): Snapshot {
+        val engine = engineFlat
+        return Snapshot(
+            parts.toList(), decode, engineLog.toList(), if (engine != null) engine.takeIf { it != decode } else flat,
+            times.mapNotNull { it.words() },
+        )
+    }
+
+    /** ⚠ Pure: the mode's name as Run on says it, from [BackendProcess.routeWhere]'s longer words. */
+    fun modeName(where: String): String = where.replace("NPU, INT8 HMX", "NPU INT8")
+
+    /**
+     * ⚠ Pure: a DiT launch's memory, from its plan. ⭐ [availBytes]: what was free when the plan was made, beside what it counted
+     * for loading the model whole (GitHub #206: a report had only the RAM free after the run, so a wrong count could not be seen).
+     */
+    fun ditMemory(
+        plan: DitMemoryPlan.Plan, spectrum: Boolean = false, keepsRunners: Boolean = false, availBytes: Long = 0L,
+    ): List<String> = listOfNotNull(
+        plan.budget?.let { "streamed, $it GiB at a time" } ?: "loaded whole",
+        availBytes.takeIf { it > 0 }?.let { free ->
+            "${gb(free)} GB free at launch" + (plan.wholeNeeds?.let { ", ${gb(it)} needed to load it whole" } ?: "")
+        },
+        "weights read from storage for each stage".takeIf { plan.allDisk },
+        "model let go before the decode".takeIf { plan.releaseDit },
+        "stays loaded between pictures".takeIf { plan.keepDit || keepsRunners },
+        "decoded in tiles".takeIf { plan.vaeTile != null && plan.vaeTile < DitMemoryPlan.WHOLE_VAE_TILE },
+        "VAE takes the picture whole".takeIf { plan.vaeTile == DitMemoryPlan.WHOLE_VAE_TILE },
+        plan.refCapPixels?.let { "references at ${"%.1f".format(java.util.Locale.ROOT, it / 1e6)} MP at most" },
+        "Spectrum on".takeIf { spectrum },
+    )
+
+    private fun gb(bytes: Long): String = "%.1f".format(java.util.Locale.ROOT, bytes / 1e9)
+
+    /** ⚠ Pure: a QNN launch's memory. */
+    fun qnnMemory(lowRam: Boolean): List<String> =
+        listOf(if (lowRam) "low RAM mode, one part loaded at a time" else "loaded whole")
+
+    /**
+     * ⚠ Pure: a picture model's params. ⚠ [denoise] only where a picture is wired in: on text to image it does nothing.
+     * [loras] as the request carries them, the prompt's tags included.
+     */
+    fun picture(
+        width: Int, height: Int, steps: String?, cfg: String?, scheduler: String?, seed: String?,
+        denoise: String? = null, loras: String? = null,
+    ): List<String> = listOfNotNull(
+        "${width}x$height",
+        steps.said()?.let { "${number(it)} steps" },
+        cfg.said()?.let { "cfg ${number(it)}" },
+        scheduler.said(),
+        denoise.said()?.toDoubleOrNull()?.takeIf { it > 0.0 && it < 1.0 }?.let { "denoise ${number(it.toString())}" },
+        seed.said()?.let { "seed $it" },
+        loras(loras),
+    )
+
+    /** ⚠ Pure: "LoRA detail 0.8, style 1", or null without any. */
+    fun loras(spec: String?): String? =
+        LoraSpec.parse(spec).takeIf { it.isNotEmpty() }?.let { "LoRA " + LoraSpec.summary(it) }
+
+    /** ⚠ Pure: the same from the paths a request carries. */
+    fun loras(files: List<Pair<String, Double>>): String? =
+        files.takeIf { it.isNotEmpty() }?.joinToString(", ", prefix = "LoRA ") { (f, s) ->
+            f.substringAfterLast('/').substringAfterLast('\\').substringBeforeLast('.') + " " + number(s.toString())
+        }
+
+    private fun String?.said(): String? = this?.trim()?.takeIf { it.isNotEmpty() }
+
+    private fun number(s: String): String = s.toBigDecimalOrNull()?.stripTrailingZeros()?.toPlainString() ?: s
+
+    /**
+     * ⚠ Pure: a line of the first video pipeline (`npu/Video.kt`, `FirstFrame.kt`, `VideoWriter.kt`) for the live log, or null
+     * when it is the engine talking to us: token ids, timings, RAM, the encoder's name. "[4/6] MMDiT 18 calls" reads "4/6 MMDiT 18 calls".
+     */
+    fun videoLine(line: String): String? {
+        val t = line.trim()
+        if (t.isEmpty() || VIDEO_RAW.any { it in t } || t.startsWith("encoder ")) return null
+        return STAGE.replace(t, "$1 ")
+    }
+
+    private val STAGE = Regex("""^\[(\d+/\d+)]\s*""")
+    private val VIDEO_RAW = listOf("[t] ", "ids[0..7]", " rms ", "rss ", " floats", "encoder_hidden_states", "released first-frame graphs")
+
+    /** ⭐ A pipeline's log sink: every line to logcat and the full log, the readable ones to [say]. */
+    fun videoSink(tag: String, say: (String) -> Unit): (String) -> Unit = { line ->
+        android.util.Log.i(tag, line)
+        engineLine(line.trim())
+        videoLine(line)?.let(say)
+    }
+}

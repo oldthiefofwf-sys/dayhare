@@ -1,0 +1,534 @@
+package com.abrah.nightmare.agent
+
+import androidx.test.core.app.ApplicationProvider
+import com.abrah.nightmare.HarnessViewModel
+import com.abrah.nightmare.api.ApiCore
+import com.abrah.nightmare.canvas.RECIPES
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+
+/**
+ * ⭐⭐ The agent's canvas tools against a REAL view model (`docs/AGENT-API.md` §4b): what it does
+ * lands on the canvas the person sees, through the same rules, and it asks before throwing
+ * away unsaved work or deleting a file (the user's two, 2026-10-08).
+ */
+@RunWith(RobolectricTestRunner::class)
+class AgentCanvasTest {
+
+    private val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+    private val vm = HarnessViewModel(app)
+    private val asked = mutableListOf<String>()
+    private var answer = AgentTools.CANCEL
+    private val attached = mutableMapOf<String, String>()
+
+    private val core =
+        ApiCore(app, com.abrah.nightmare.HarnessOps(app, object : com.abrah.nightmare.HarnessOps.Sink {
+            override fun say(text: String, bad: Boolean) {}
+        }), "agent")
+
+    private val tools = AgentTools(
+        app,
+        core,
+        // ⚠ Identity: the test IS the main thread.
+        VmCanvasHost(vm) { it() },
+        ask = { q, _ -> asked += q; answer },
+        attachments = { attached },
+    )
+
+    private fun call(name: String, args: String = "{}") = tools.call(name, JSONObject(args))
+
+    private fun opened(id: String) = vm.openWorkflow(RECIPES.first { it.id == id }.build())
+
+    @Test
+    fun aCleanCanvasIsReplacedWithoutAsking() {
+        opened("txt2img")
+        val r = call("new_flow", """{"flow":"img2img"}""")
+        assertTrue(r.json.toString(), r.ok)
+        assertTrue(asked.isEmpty())
+        assertTrue("the img2img recipe has an image node", vm.canvas.workflow.graph.nodes.any { it.type == "core.image" })
+    }
+
+    @Test
+    fun unsavedWorkIsAskedAboutAndCancelLeavesItAlone() {
+        opened("txt2img")
+        call("set_params", """{"prompt":"a lighthouse"}""")
+        assertTrue(vm.activeFlow.dirty)
+        answer = AgentTools.CANCEL
+        val r = call("new_flow", """{"flow":"img2img"}""")
+        assertFalse(r.ok)
+        assertEquals(1, asked.size)
+        assertEquals("a lighthouse", vm.canvas.workflow.graph.nodes.first { it.type == "core.prompt" }.params["prompt"])
+    }
+
+    @Test
+    fun saveFirstSavesThenOpens() {
+        opened("txt2img")
+        call("set_params", """{"prompt":"a lighthouse"}""")
+        answer = AgentTools.SAVE
+        assertTrue(call("new_flow", """{"flow":"img2img"}""").ok)
+        assertTrue("the old flow is in Saved", com.abrah.nightmare.canvas.WorkflowStore(java.io.File(app.filesDir, "workflows")).saved().isNotEmpty())
+        assertTrue(vm.canvas.workflow.graph.nodes.any { it.type == "core.image" })
+    }
+
+    /** ⭐ Save refuses a name another saved flow has; the chat has asked about it by then, so its Replace still replaces. */
+    @Test
+    fun aTakenNameIsReplacedOnlyWhenThePersonSaysReplace() {
+        val file = java.io.File(app.filesDir, "workflows/harbour.json")
+        opened("img2img")
+        assertTrue("a free name is not asked about", call("save_flow", """{"name":"harbour"}""").ok)
+        assertTrue(asked.isEmpty())
+        val first = file.readText()
+        opened("txt2img")
+        answer = AgentTools.CANCEL
+        assertFalse(call("save_flow", """{"name":"harbour"}""").ok)
+        assertEquals(1, asked.size)
+        assertEquals(first, file.readText())
+        answer = AgentTools.REPLACE
+        val r = call("save_flow", """{"name":"harbour"}""")
+        assertTrue(r.json.toString(), r.ok)
+        assertFalse(first == file.readText())
+    }
+
+    @Test
+    fun paramsAreCheckedAndWritten() {
+        opened("txt2img")
+        val sampler = vm.canvas.workflow.graph.nodes.first { it.type in com.abrah.nightmare.IMAGE_SAMPLER_TYPES }.id
+        assertTrue(call("set_params", """{"steps":12,"params":{"$sampler":{"seed":"7"}}}""").ok)
+        val p = vm.canvas.workflow.graph.byId[sampler]!!.params
+        assertEquals("12", p["steps"])
+        assertEquals("7", p["seed"])
+        assertFalse(call("set_params", """{"params":{"$sampler":{"colour":"red"}}}""").ok)
+    }
+
+    @Test
+    fun nodesAreAddedWiredAndRemoved() {
+        opened("txt2img")
+        val id = call("add_node", """{"type":"core.image"}""").json.getString("id")
+        assertNotNull(vm.canvas.workflow.graph.byId[id])
+        val sampler = vm.canvas.workflow.graph.nodes.first { it.type in com.abrah.nightmare.IMAGE_SAMPLER_TYPES }.id
+        assertTrue(call("connect", """{"from":"$id","to":"$sampler","port":"image"}""").ok)
+        assertEquals(id, vm.canvas.workflow.graph.byId[sampler]!!.inputs["image"]?.node)
+        assertFalse("a port the node has not got", call("connect", """{"from":"$id","to":"$sampler","port":"nope"}""").ok)
+        assertTrue(call("remove_node", """{"id":"$id"}""").ok)
+        assertNull(vm.canvas.workflow.graph.byId[id])
+        assertNull(vm.canvas.workflow.graph.byId[sampler]!!.inputs["image"])
+    }
+
+    /**
+     * ⭐ Review graph-runner-4: a wire from a video node names its output (a bare one never runs: Wan has video and
+     * last_frame), and the canvas's drop rules hold: no loop, no prompt into a picture port, no output it lacks.
+     */
+    @Test
+    fun aVideoNodeIsWiredByItsOutputAndTheCanvasRulesHold() {
+        opened("txt2img")
+        val g0 = vm.canvas.workflow.graph
+        val sampler = g0.nodes.first { it.type in com.abrah.nightmare.IMAGE_SAMPLER_TYPES }.id
+        val prompt = g0.nodes.first { it.type == "core.prompt" }.id
+        val output = g0.nodes.first { it.type == "core.output" }.id
+        val wan = call("add_node", """{"type":"wan.sample"}""").json.getString("id")
+        val first = call("connect", """{"from":"$sampler","to":"$wan","port":"image"}""")
+        assertTrue(first.json.toString(), first.ok)
+        // ⭐ No output named: the first that fits, so a clip into the Output is its video.
+        assertTrue(call("connect", """{"from":"$wan","to":"$output","port":"media"}""").ok)
+        assertEquals(com.abrah.nightmare.Source(wan, "video"), vm.canvas.workflow.graph.byId[output]!!.inputs["media"])
+        // ⭐ …and one named is taken as named.
+        assertTrue(call("connect", """{"from":"$wan:last_frame","to":"$output","port":"media"}""").ok)
+        assertEquals(com.abrah.nightmare.Source(wan, "last_frame"), vm.canvas.workflow.graph.byId[output]!!.inputs["media"])
+        val before = vm.canvas.workflow.graph
+        assertFalse("a loop", call("connect", """{"from":"$wan","to":"$sampler","port":"image"}""").ok)
+        assertFalse("a prompt into a picture port", call("connect", """{"from":"$prompt","to":"$sampler","port":"image"}""").ok)
+        assertFalse("an output the node has not got", call("connect", """{"from":"$wan:nope","to":"$output","port":"media"}""").ok)
+        assertEquals("a refused wire changed the graph", before, vm.canvas.workflow.graph)
+    }
+
+    @Test
+    fun theCanvasReadsBackWithItsSchema() {
+        opened("txt2img")
+        val c = call("get_canvas").json
+        assertTrue(c.getJSONArray("nodes").length() >= 3)
+        assertTrue(c.has("unsaved"))
+    }
+
+    @Test
+    fun aLoraNotInstalledIsNotDeletedAndNothingIsAsked() {
+        assertFalse(call("delete_lora", """{"name":"nope.safetensors"}""").ok)
+        assertTrue(asked.isEmpty())
+    }
+
+    /** ⭐ Audit A07-4, CHECK-B: a picture the chat places is the flow's own copy, and comes without the old one's mask. */
+    @Test
+    fun anAttachedPictureOutlivesTheChatAndTakesNoOldMask() {
+        opened("inpaint")
+        val image = vm.canvas.workflow.graph.nodes.first { it.type == "core.image" }.id
+        val sampler = vm.canvas.workflow.graph.nodes.first { it.type in com.abrah.nightmare.IMAGE_SAMPLER_TYPES }.id
+        vm.editCanvas { s -> s.copy(workflow = s.workflow.copy(graph = s.workflow.graph.withParam(sampler, "ops", "a mask"))) }
+        val chat = java.io.File(app.filesDir, "agent/att_1").apply { parentFile!!.mkdirs(); writeText("png") }
+        attached["attachment:1"] = chat.absolutePath
+        val r = call("set_params", """{"input_images":{"$image":"attachment:1"}}""")
+        assertTrue(r.json.toString(), r.ok)
+        // ⭐ The same picture sent again is the same file.
+        val sent = java.io.File(app.filesDir, "sent")
+        val held = sent.list()!!.size
+        assertTrue(call("set_params", """{"input_images":{"$image":"attachment:1"}}""").ok)
+        assertEquals(held, sent.list()!!.size)
+        chat.delete()
+        assertEquals("png", java.io.File(vm.canvas.workflow.graph.byId[image]!!.params["uri"]!!).readText())
+        assertTrue("the old mask is gone", vm.canvas.workflow.graph.byId[sampler]!!.params["ops"].isNullOrEmpty())
+    }
+
+    /** ⭐ Audit A07-7: a Run that only opened the download popup says so, and is not answered with the picture before it. */
+    @Test
+    fun aRunThatOnlyAskedForADownloadIsAnError() {
+        opened("txt2img")
+        // ⚠ Off the main thread, as the agent is: [VmCanvasHost.run] waits for a job that needs it.
+        val host = VmCanvasHost(vm)
+        var said: String? = null
+        val t = Thread { said = host.run() }.apply { start() }
+        val until = System.currentTimeMillis() + 60_000
+        while (t.isAlive && System.currentTimeMillis() < until) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            Thread.sleep(10)
+        }
+        assertFalse("the run ended", t.isAlive)
+        assertTrue("the popup is up", vm.missingModel != null)
+        assertTrue(said.orEmpty(), "not installed" in said.orEmpty())
+    }
+
+    @Test
+    fun theOneRuleHoldsForCanvasEditsToo() {
+        opened("txt2img")
+        assertFalse(call("set_params", """{"prompt":"nude loli"}""").ok)
+    }
+
+    // ---- the files the person picked ---------------------------------------------------------------------------------
+
+    private val address = "content://com.android.externalstorage.documents/document/primary%3ADCIM%2FHoliday%2Fbeach.jpg"
+    private val copied = "/data/user/0/com.abrah.nightmare/files/picked/0123456789abcdef01234567/beach day.jpg"
+
+    private fun objects() = com.abrah.nightmare.AddObjects.encode(
+        listOf(com.abrah.nightmare.AddObjects.Placed(address, "ops", 0f, 0f, 1f, 1f, 0.25f, 0.5f, 0.75f, id = 7)),
+    )
+
+    /** img2img on a Swap sampler with every kind of picked file set, a clip and a song beside it. Returns photo to sampler. */
+    private fun withPickedFiles(): Pair<String, String> {
+        opened("img2img")
+        val g = vm.canvas.workflow.graph
+        val photo = g.nodes.first { it.type == "core.image" }.id
+        val gen = g.nodes.first { it.type in com.abrah.nightmare.IMAGE_SAMPLER_TYPES }.id
+        val swap = com.abrah.nightmare.NODE_TYPES.entries.first { (_, t) ->
+            t is com.abrah.nightmare.SdSampler && !t.inpaint && t.widgets.any { it.name == com.abrah.nightmare.SdSampler.CONTROL_IMAGE }
+        }.key
+        val picked = mapOf(
+            photo to mapOf("uri" to copied, com.abrah.nightmare.LoadImageNode.DRAWING to "/data/user/0/com.abrah.nightmare/files/drawings/beach.png"),
+            gen to mapOf(
+                com.abrah.nightmare.SdSampler.CONTROL_IMAGE to address, com.abrah.nightmare.SdSampler.IP_IMAGE to address,
+                com.abrah.nightmare.SdSampler.MASK_IMAGE to address,
+                com.abrah.nightmare.AddObjects.PARAM to objects(), com.abrah.nightmare.AddObjects.ORIGINAL to objects(),
+            ),
+        )
+        val nodes = g.nodes.map { n -> n.copy(type = if (n.id == gen) swap else n.type, params = n.params + picked[n.id].orEmpty()) } +
+            com.abrah.nightmare.Node("clip", com.abrah.nightmare.npu.LoadVideoNode.name, params = mapOf("uri" to address)) +
+            com.abrah.nightmare.Node(
+                "song", com.abrah.nightmare.music.MusicNode.name,
+                params = mapOf(com.abrah.nightmare.music.MusicNode.COVER to address, com.abrah.nightmare.music.MusicNode.MODEL to com.abrah.nightmare.music.MusicNode.YUE),
+            )
+        vm.editCanvas { s -> s.copy(workflow = s.workflow.copy(graph = g.copy(nodes = nodes))) }
+        return photo to gen
+    }
+
+    private fun assertNamesNoFile(said: String) {
+        for (part in listOf("beach", "Holiday", "content:", "picked/", "picked\\/", "/data/", "\\/data\\/")) {
+            assertFalse("\"$part\" in $said", part in said)
+        }
+    }
+
+    private fun paramsIn(canvas: JSONObject, id: String): JSONObject = canvas.getJSONArray("nodes").let { a ->
+        (0 until a.length()).map { a.getJSONObject(it) }.first { it.getString("id") == id }.getJSONObject("params")
+    }
+
+    /** ⭐⭐ The canvas goes to an outside provider: it says a file is set and of which kind, never its folder or name. */
+    @Test
+    fun theCanvasTellsTheModelAFileIsSetButNotWhich() {
+        val (photo, gen) = withPickedFiles()
+        val c = call("get_canvas").json
+        assertNamesNoFile(c.toString())
+        assertEquals("(a picked picture)", paramsIn(c, photo).getString("uri"))
+        assertEquals("(a drawing over the picture)", paramsIn(c, photo).getString("drawing"))
+        assertEquals("(a picked video)", paramsIn(c, "clip").getString("uri"))
+        assertEquals("(a picked song)", paramsIn(c, "song").getString("cover"))
+        assertEquals("(a picked ControlNet picture)", paramsIn(c, gen).getString("control_image"))
+        assertEquals("(a picked reference picture)", paramsIn(c, gen).getString("ip_image"))
+        assertEquals("(a picked mask picture)", paramsIn(c, gen).getString("mask_image"))
+        assertEquals("(objects placed from picked pictures)", paramsIn(c, gen).getString("objects"))
+        assertEquals("the canvas itself keeps it", copied, vm.canvas.workflow.graph.byId[photo]!!.params["uri"])
+        // ⚠ An empty node still reads as empty.
+        opened("img2img")
+        val empty = vm.canvas.workflow.graph.nodes.first { it.type == "core.image" }.id
+        assertEquals("", paramsIn(call("get_canvas").json, empty).getString("uri"))
+    }
+
+    /** ⭐ The Local API answers a client on the person's own network: its description keeps the address. */
+    @Test
+    fun theLocalApisDescriptionKeepsTheAddress() {
+        val (photo, gen) = withPickedFiles()
+        val d = core.schemaOf("current", vm.canvas.workflow, vm.nodeTypes)
+        assertEquals(copied, paramsIn(d, photo).getString("uri"))
+        assertEquals(address, paramsIn(d, gen).getString("control_image"))
+        assertEquals(address, paramsIn(d, "clip").getString("uri"))
+    }
+
+    /** ⭐⭐ The model reads a node's params and sends them all back with one changed: the picked files stay. */
+    @Test
+    fun aMarkerSentBackKeepsTheRealFile() {
+        val (photo, gen) = withPickedFiles()
+        val before = vm.canvas.workflow.graph
+        val sent = JSONObject().put(
+            "params",
+            JSONObject()
+                .put(photo, JSONObject().put("uri", "(a picked picture)").put("drawing", "(a drawing over the picture)"))
+                // ⚠ Without its brackets too.
+                .put("clip", JSONObject().put("uri", "a picked video"))
+                .put(
+                    gen,
+                    JSONObject().put("steps", "11").put("control_image", "(a picked ControlNet picture)")
+                        .put("ip_image", "(a picked reference picture)").put("mask_image", "(a picked mask picture)")
+                        .put("objects", "(objects placed from picked pictures)"),
+                ),
+        )
+        val r = call("set_params", sent.toString())
+        assertTrue(r.json.toString(), r.ok)
+        val after = vm.canvas.workflow.graph
+        assertEquals("11", after.byId[gen]!!.params["steps"])
+        assertEquals(before.byId[photo]!!.params, after.byId[photo]!!.params)
+        assertEquals(before.byId["clip"]!!.params, after.byId["clip"]!!.params)
+        assertEquals(before.byId[gen]!!.params - "steps", after.byId[gen]!!.params - "steps")
+        assertEquals("no picture node was added", before.nodes.map { it.id }, after.nodes.map { it.id })
+    }
+
+    /** ⚠ A marker copied to a node with no file is an error, not a picture that never arrives. */
+    @Test
+    fun aMarkerForAFileThatIsNotSetIsRefused() {
+        opened("img2img")
+        val image = vm.canvas.workflow.graph.nodes.first { it.type == "core.image" }.id
+        assertFalse(call("set_params", """{"params":{"$image":{"uri":"(a picked picture)"}}}""").ok)
+        assertTrue(vm.canvas.workflow.graph.byId[image]!!.params["uri"].isNullOrEmpty())
+    }
+
+    /** ⭐ A failed run names the file it could not read, in its error and in its log. The model hears which kind it was. */
+    @Test
+    fun aRunsErrorAndLogNameNoFile() {
+        withPickedFiles()
+        val own = VmCanvasHost(vm) { it() }
+        val other = "/storage/emulated/0/DCIM/My Holiday/beach two.jpg"
+        val host = object : CanvasHost by own {
+            override fun run(): String? = null
+            override fun lastRun() = Triple<String?, List<String>, Map<String, android.graphics.Bitmap>>(
+                "node \"image\": $copied is not an image this device can decode",
+                listOf("clip: no longer permitted to read $address. Pick the video again", "image: beach day.jpg, 640x480", "x: $other: open failed"),
+                emptyMap(),
+            )
+        }
+        val r = AgentTools(app, core, host).call("run", JSONObject())
+        assertNamesNoFile(r.json.toString())
+        assertEquals("node \"image\": (a picked picture) is not an image this device can decode", r.json.getString("error"))
+        assertEquals("x: (a file on the phone): open failed", r.json.getJSONArray("log_tail").getString(2))
+        assertTrue("the person's own log is whole", r.log.any { "beach day.jpg" in it })
+
+        // ⚠ A tool that throws says it through the same door.
+        val throwing = object : CanvasHost by own {
+            override fun run(): String? = throw IllegalStateException("could not open $other")
+        }
+        val t = AgentTools(app, core, throwing).call("run", JSONObject())
+        assertFalse(t.ok)
+        assertNamesNoFile(t.json.toString())
+    }
+
+    /** ⚠ Only paths on the phone: a result's url and a web address are what the model needs. */
+    @Test
+    fun urlsAreNotTakenForPaths() {
+        for (s in listOf("/results/r1/image.png", "https://example.com/data/x.json answered 404", "steps 8, seed 258620")) {
+            assertEquals(s, PickedForAgent.withoutAddresses(s, emptyList()))
+        }
+    }
+
+    /** ⭐⭐ Review round 3: a CivitAI key no header can carry was quoted by the connection's error, and that went to the provider. */
+    @Test
+    fun aCivitaiKeyNeverGoesToTheProvider() {
+        com.abrah.nightmare.Prefs.setCivitaiKey(app, "civit-secret\nrest")
+        try {
+            val r = call("civitai_settings", """{"query":"Illustrious XL"}""")
+            assertFalse(r.ok)
+            assertEquals("the CivitAI API key was refused", r.json.getString("error"))
+            val e = runCatching {
+                com.abrah.nightmare.LoraSources.civitaiModel("1", com.abrah.nightmare.LoraSources.Target.SDXL, false, "civit-secret\nrest")
+            }.exceptionOrNull()
+            assertTrue("$e", e is com.abrah.nightmare.LoraSources.Failure.BadKey)
+        } finally {
+            com.abrah.nightmare.Prefs.setCivitaiKey(app, "")
+        }
+    }
+
+    private fun version(mb: Long) = com.abrah.nightmare.LoraSources.Version(
+        "v1", "v1", "SDXL 1.0", emptyList(),
+        com.abrah.nightmare.LoraSources.LoraFile("x.safetensors", mb shl 20, null, "https://example.com/x.safetensors"),
+    )
+
+    /** ⭐ Review round 3: a Stop pressed while the site was asked about the LoRA did not stop its download, nor a Run about to start. */
+    @Test
+    fun nothingStartsAfterTheStop() {
+        val started = mutableListOf<String>()
+        val own = VmCanvasHost(vm) { it() }
+        val host = object : CanvasHost by own {
+            override fun loras() = emptyList<String>()
+            override fun downloadLora(label: String, version: com.abrah.nightmare.LoraSources.Version): String? { started += label; return null }
+            override fun run(): String? { started += "run"; return null }
+        }
+        var stop = true
+        val t = AgentTools(app, core, host, stopped = { stop })
+        assertFalse(t.installLora("A fox", version(100)).ok)
+        assertFalse(t.call("run", JSONObject()).ok)
+        assertTrue("$started", started.isEmpty())
+        stop = false
+        assertTrue(t.installLora("A fox", version(100)).ok)
+        assertEquals(listOf("A fox"), started)
+    }
+
+    /** ⭐ Review round 3: Cancel on the chat's download card left no error, and the model said the LoRA was installed. */
+    @Test
+    fun aCancelledDownloadIsNotADownloadedLora() {
+        val gone = "the person stopped the download"
+        assertEquals(gone, VmCanvasHost.downloadSaid(stopped = false, cancelled = true, landed = false, error = null))
+        assertEquals(gone, VmCanvasHost.downloadSaid(stopped = true, cancelled = true, landed = false, error = null))
+        assertNull("it had landed", VmCanvasHost.downloadSaid(stopped = false, cancelled = true, landed = true, error = null))
+        assertNull(VmCanvasHost.downloadSaid(stopped = false, cancelled = false, landed = true, error = null))
+        assertEquals("HTTP 404", VmCanvasHost.downloadSaid(stopped = false, cancelled = false, landed = false, error = java.io.IOException("HTTP 404")))
+        assertFalse(vm.installCancelled)
+        vm.cancelModelInstall()
+        assertTrue(vm.installCancelled)
+    }
+
+    /** ⭐ Review round 3: a node whose params were refused stayed on the canvas, one more at every retry. */
+    @Test
+    fun aNodeWithRefusedParamsIsNotLeftOnTheCanvas() {
+        opened("txt2img")
+        val before = vm.canvas.workflow.graph.nodes.map { it.id }
+        assertFalse(call("add_node", """{"type":"core.prompt","params":{"colour":"red"}}""").ok)
+        assertFalse(call("add_node", """{"type":"core.prompt","params":{"prompt":"nude loli"}}""").ok)
+        assertEquals(before, vm.canvas.workflow.graph.nodes.map { it.id })
+        assertTrue(call("add_node", """{"type":"core.prompt","params":{"prompt":"a fox"}}""").ok)
+        assertEquals(before.size + 1, vm.canvas.workflow.graph.nodes.size)
+    }
+
+    /** ⭐ Review round 3: a flow asked for with a model that is not here replaced the canvas, then said it had failed. */
+    @Test
+    fun aFlowWithAModelThatIsNotInstalledLeavesTheCanvas() {
+        opened("txt2img")
+        call("set_params", """{"prompt":"a lighthouse"}""")
+        answer = AgentTools.DISCARD
+        val before = vm.canvas.workflow.graph
+        val r = call("new_flow", """{"flow":"img2img","model":"no-such-model"}""")
+        assertFalse(r.ok)
+        assertTrue(r.json.toString(), "not installed" in r.json.getString("error"))
+        assertTrue("nothing to ask about", asked.isEmpty())
+        assertEquals(before, vm.canvas.workflow.graph)
+    }
+
+    /** ⭐ Review round 3: only input_images places a picture; a path or url written into the node replaced the picked photo. */
+    @Test
+    fun aPathWrittenIntoAPictureNodeIsRefused() {
+        val (photo, gen) = withPickedFiles()
+        val before = vm.canvas.workflow.graph
+        for (uri in listOf("/results/r1/image.png", "attachment:1", "/data/user/0/com.abrah.nightmare/files/results/a.png", "content://media/external/images/media/12")) {
+            val r = call("set_params", JSONObject().put("params", JSONObject().put(photo, JSONObject().put("uri", uri))).toString())
+            assertFalse(uri, r.ok)
+            assertTrue(r.json.toString(), "input_images" in r.json.getString("error"))
+        }
+        assertFalse(call("set_params", """{"params":{"$gen":{"control_image":"/results/r1/image.png"}}}""").ok)
+        assertEquals(before, vm.canvas.workflow.graph)
+        // ⭐ Taking a picture out is still an edit.
+        assertTrue(call("set_params", """{"params":{"$photo":{"uri":""}}}""").ok)
+        assertEquals("", vm.canvas.workflow.graph.byId[photo]!!.params["uri"])
+    }
+
+    /** The stand-in render's own lines have begun ([whileRendering]). */
+    private var renderBegun = false
+
+    /**
+     * A render that goes on until it is cancelled. ⚠ Its block starts the run log first, as every real one does: the
+     * launch's hop to IO may return without suspending, so the block can have begun already when [run] returns, and
+     * then only the log says a render is on. Without it a fast machine saw no render here (CI, Linux, 2026-12-24).
+     */
+    private fun whileRendering(block: () -> Unit) {
+        renderBegun = false
+        assertNull(vm.run("canvas") {
+            vm.runLog = com.abrah.nightmare.canvas.RunLogState(startedAtMs = 1L)
+            renderBegun = true
+            try {
+                kotlinx.coroutines.awaitCancellation()
+            } finally {
+                vm.runLog = com.abrah.nightmare.canvas.RunLogState()
+            }
+        })
+        try {
+            block()
+        } finally {
+            vm.agentRunning = false
+            vm.cancelRun()
+            val until = System.currentTimeMillis() + 20_000
+            while (vm.busy && System.currentTimeMillis() < until) {
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                Thread.sleep(5)
+            }
+        }
+        assertFalse(vm.busy)
+    }
+
+    /** ⭐ Review round 3: Stop in the chat cancelled a render the person had started on the canvas. */
+    @Test
+    fun theChatsStopLeavesThePersonsOwnRunAlone() {
+        opened("txt2img")
+        whileRendering {
+            val host = VmCanvasHost(vm) { it() }
+            val own = vm.runJobNow()!!
+            host.cancelRun()
+            assertFalse("the person's run goes on", own.isCancelled)
+            vm.agentRunning = true
+            host.cancelRun()
+            assertTrue("the agent's own run stops", own.isCancelled)
+        }
+    }
+
+    /** ⭐ Review round 3: every other way to open a flow waits for the render; the agent swapped the canvas under it. */
+    @Test
+    fun aFlowIsNotOpenedOverARender() {
+        opened("txt2img")
+        val flow = vm.canvas.workflow.graph
+        whileRendering {
+            // ⭐ Both moments: as Run is pressed, and once the render's own lines run.
+            for (moment in listOf("pressed", "begun")) {
+                if (moment == "begun") {
+                    val until = System.currentTimeMillis() + 20_000
+                    while (!renderBegun && System.currentTimeMillis() < until) {
+                        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                        Thread.sleep(5)
+                    }
+                    assertTrue("the render began", renderBegun)
+                }
+                val r = call("new_flow", """{"flow":"img2img"}""")
+                assertFalse(moment, r.ok)
+                assertEquals(AgentTools.RENDERING, r.json.getString("error"))
+                val direct = runCatching { VmCanvasHost(vm) { it() }.replace(RECIPES.first { it.id == "img2img" }.build(), "img2img") }
+                assertTrue("a Run pressed while the question waited", direct.isFailure)
+                assertEquals("the run's flow stays", flow, vm.canvas.workflow.graph)
+            }
+        }
+        assertTrue(call("new_flow", """{"flow":"img2img"}""").ok)
+    }
+}
