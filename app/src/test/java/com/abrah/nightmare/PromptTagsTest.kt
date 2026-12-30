@@ -271,4 +271,21 @@ class PromptTagsTest {
         h.record("a", 10_000, coalesce = false)
         assertFalse(h.canRedo)
     }
+
+    /** ⭐ A few words between commas are one tag, whatever "!" or "?" is in them. ⚠ Sentences still part. */
+    @Test
+    fun aShortTagWithAnExclamationMarkIsOne() {
+        for (tag in listOf("Love Live! Sunshine", "Love Live! Sunshine!!", "Yu-Gi-Oh! Duel Monsters", "Who? Me"))
+            assertEquals(tag, "1girl|, 8k", delete("1girl, |$tag, 8k"))
+        assertEquals("1girl, (Love Live! Sunshine:1.1)|, 8k", heavier("1girl, Love L|ive! Sunshine, 8k"))
+        assertEquals("What a dog!| Is it a cat?", delete("What a dog! It s|its. Is it a cat?"))
+        assertEquals("A dog!|", delete("A dog! A c|at."))
+    }
+
+    /** ⚠ On Android `\\d` matches every script's digits, and such a weight closed the app. A PC's does not, so the pattern itself is read. */
+    @Test
+    fun aWeightInOtherDigitsIsText() {
+        assertEquals(false, "\\d" in PromptTags.NUMBER.pattern)
+        assertEquals("hat:１.３" to 1.1, PromptTags.parse("(hat:１.３)"))
+    }
 }

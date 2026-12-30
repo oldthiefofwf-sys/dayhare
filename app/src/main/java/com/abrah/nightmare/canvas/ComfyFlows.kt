@@ -165,26 +165,38 @@ fun comfyInpaintWorkflow(): Workflow {
 /** Image to image and inpaint alike ([SdSampler.INPAINT_DENOISE], the user's number of 2026-09-17). */
 private val REDRAWN = SdSampler.INPAINT_DENOISE.toDouble()
 
-/** ⭐ [COMFY_CONTROL]: the edges of a photo hold the shapes, the prompt says the rest. Only the Swap models read a ControlNet. */
+/**
+ * ⭐ [COMFY_CONTROL]: a photo holds the shapes, the prompt says the rest: by its edges on the Swap models, by its depth on Anima
+ * ([com.abrah.nightmare.AnimaControl]), whose strength and end are its author's. The photo goes in as it is there: the phone finds its depth.
+ */
 fun comfyControlNetWorkflow(): Workflow {
-    val spec = SelectedModel.spec.takeIf { it.family in CONTROL_FAMILIES } ?: ofFamily(Family.SD15_SWAP)
+    val spec = SelectedModel.spec.takeIf(::steerable)
+        ?: ModelCatalog.all.firstOrNull { it.id in ModelCatalog.installedIds && steerable(it) } ?: ofFamily(Family.SD15_SWAP)
     val apply = "Apply ControlNet"
+    val depth = spec.family == Family.ANIMA_DIT
     return FlowSheet()
         .column(*loaders(spec), photo())
         .column(
             text("Positive", "a cottage on a meadow, golden evening light, photo"), text("Negative", DEFAULT_NEGATIVE),
-            comfyNode("Load ControlNet Model", "ControlNetLoader", mapOf("control_net_name" to "canny")),
-            comfyNode("Canny", "Canny", mapOf("low_threshold" to "0.2", "high_threshold" to "0.5"), "image" to PHOTO_OUT),
+            comfyNode("Load ControlNet Model", "ControlNetLoader", mapOf("control_net_name" to if (depth) "depth" else "canny")),
+            if (depth) null else comfyNode("Canny", "Canny", mapOf("low_threshold" to "0.2", "high_threshold" to "0.5"), "image" to PHOTO_OUT),
         )
         .column(
-            comfyNode(apply, "ControlNetApplyAdvanced", mapOf("strength" to "0.9"), "positive" to POSITIVE, "negative" to NEGATIVE, "control_net" to from("Load ControlNet Model", "CONTROL_NET"), "image" to from("Canny", "IMAGE")),
+            comfyNode(
+                apply, "ControlNetApplyAdvanced",
+                if (depth) mapOf("strength" to com.abrah.nightmare.AnimaControl.STRENGTH, "end_percent" to LoraSpec.number(com.abrah.nightmare.AnimaControl.END)) else mapOf("strength" to "0.9"),
+                "positive" to POSITIVE, "negative" to NEGATIVE, "control_net" to from("Load ControlNet Model", "CONTROL_NET"), "image" to if (depth) PHOTO_OUT else from("Canny", "IMAGE"),
+            ),
             empty(spec),
         )
         .column(sampler(spec, from(apply, "positive"), from(apply, "negative"), from("Empty Latent Image", "LATENT")))
         .column(decode()).column(save()).workflow()
 }
 
-internal val CONTROL_FAMILIES = setOf(Family.SD15_SWAP, Family.SDXL_SWAP)
+internal val CONTROL_FAMILIES = setOfNotNull(Family.SD15_SWAP, Family.SDXL_SWAP, Family.ANIMA_DIT.takeIf { com.abrah.nightmare.AnimaControl.inBuild })
+
+/** ⭐ Whether [COMFY_CONTROL] can run on [spec]: Anima 2B, not 2.9B ([com.abrah.nightmare.AnimaControl.fits]). */
+internal fun steerable(spec: ModelSpec): Boolean = spec.family in CONTROL_FAMILIES && com.abrah.nightmare.AnimaControl.fits(spec)
 
 /** ⭐ [COMFY_UPSCALE]: a picture and an upscaler, no model that draws. */
 fun comfyUpscaleWorkflow(): Workflow = FlowSheet()
@@ -221,7 +233,7 @@ fun comfyEditWorkflow(): Workflow {
 
 /** ⭐ [COMFY_CUTOUT]: ComfyUI's own way since its background removal nodes: the subject as a mask, turned over, and joined on as the alpha. */
 fun comfyCutoutWorkflow(): Workflow = FlowSheet()
-    .column(comfyNode("Load Background Removal Model", "LoadBackgroundRemovalModel", mapOf("bg_removal_name" to ModelCatalog.RMBG3)), photo())
+    .column(comfyNode("Load Background Removal Model", "LoadBackgroundRemovalModel", mapOf("bg_removal_name" to if (com.abrah.nightmare.segment.Cutout.rmbgInstead()) ModelCatalog.RMBG3 else com.abrah.nightmare.segment.Cutout.ID)), photo())
     .column(comfyNode("Remove Background", "RemoveBackground", emptyMap(), "bg_removal_model" to from("Load Background Removal Model", "bg_model"), "image" to PHOTO_OUT))
     .column(comfyNode("Invert Mask", "InvertMask", emptyMap(), "mask" to from("Remove Background", "mask")))
     .column(comfyNode("Join Image with Alpha", "JoinImageWithAlpha", emptyMap(), "image" to PHOTO_OUT, "alpha" to from("Invert Mask", "MASK")))
@@ -250,9 +262,12 @@ private fun Node.isComfy(vararg cls: String) = cls.any { type == ComfyCanvas.PRE
  * Nothing where [spec] is loaded already, so numbers somebody set stay. ⚠ Pure. Load CLIP and Load VAE follow the model on their own.
  */
 internal fun comfyPointedAt(g: Graph, spec: ModelSpec): Map<String, Map<String, String>> {
+    // ⭐ A background remover has a loader of its own, and no other flow may take it up.
+    if (spec.matte) return g.nodes.firstOrNull { it.isComfy("LoadBackgroundRemovalModel") }?.let { mapOf(it.id to mapOf("bg_removal_name" to spec.id)) }.orEmpty()
     // ⭐ In a flow with two models, a picture's and a clip's, the one of [spec]'s own kind. ⚠ None: this flow is not for [spec].
     val video = ComfyClips.isVideo(spec)
-    val loaders = g.nodes.filter { it.isComfy("UNETLoader", "CheckpointLoaderSimple") }
+    // ⚠ Never the one of ACE-Music V1 Flash: a Load Checkpoint too, in a flow no picture model runs.
+    val loaders = g.nodes.filter { it.isComfy("UNETLoader", "CheckpointLoaderSimple") && it.params["ckpt_name"] != com.abrah.nightmare.music.MusicModel.FLASH_ID }
     val loader = loaders.firstOrNull { moves(it.params["unet_name"].orEmpty()) == video } ?: return emptyMap()
     val key = if (loader.isComfy("UNETLoader")) "unet_name" else "ckpt_name"
     val had = loader.params[key].orEmpty()
@@ -309,6 +324,7 @@ private fun modelLoader(g: Graph, sampler: Node): String? {
 /** ⭐ Where a node of [comfyPrompts] keeps its text: a video or music model's own node reads the prompt itself. */
 internal fun comfyPromptKey(n: Node): String = when {
     n.isComfy(ComfyClips.SONG_PROMPT) -> "tags"
+    n.isComfy(ComfyClips.FLASH_PROMPT) -> "caption"
     n.isComfy("MiniMaxH3ImageToVideo", "MiniMaxH3ReferenceToVideo") -> "prompt"
     n.isComfy("PrimitiveStringMultiline", "PrimitiveString") -> "value"
     else -> "text"

@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import com.abrah.nightmare.Graph
 import com.abrah.nightmare.NodeType
+import com.abrah.nightmare.variationMark
 import org.json.JSONObject
 import java.io.File
 
@@ -769,7 +770,7 @@ class ResultsStore(
         fun told(p: Map<String, String>) = com.abrah.nightmare.HexMossKnobs.told(p, runner)
         g.nodes.firstOrNull { it.type == "sd.clip_encode" }?.params?.let(::told)?.let { p ->
             p["prompt"]?.takeIf { it.isNotBlank() }?.let { out += "prompt" to it }
-            p["negative"]?.takeIf { it.isNotBlank() }?.let { out += "negative" to it }
+            p["negative"]?.takeIf { it.isNotBlank() && !(sampler != null && com.abrah.nightmare.NegativePrompt.neverReads(sampler)) }?.let { out += "negative" to it }
         }
         sampler?.params?.let(::told)?.let { p ->
             p["model"]?.let { out += "model" to it }
@@ -834,7 +835,8 @@ internal fun renamedSince(before: Graph, after: Graph): Map<String, String> {
  * [com.abrah.nightmare.npu.WanParts.mark]) go with it.
  */
 internal fun <V> Map<String, V>.underNames(names: Map<String, String>): Map<String, V> {
-    val marks = listOf(com.abrah.nightmare.HexMossKnobs::mark, com.abrah.nightmare.npu.WanParts::mark)
+    val marks = listOf(com.abrah.nightmare.HexMossKnobs::mark, com.abrah.nightmare.npu.WanParts::mark, com.abrah.nightmare.FinishNow::mark,
+        ::variationMark)
         .flatMap { mark -> names.map { (old, new) -> mark(old) to mark(new) } }.toMap()
     return mapKeys { (k, _) -> names[k] ?: marks[k] ?: k }
 }

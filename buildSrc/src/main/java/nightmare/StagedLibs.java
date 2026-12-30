@@ -38,8 +38,10 @@ public final class StagedLibs {
         return pins;
     }
 
-    /** `MusicEngine.FILES` and `FLASH_FILES`: file name in jniLibs (as `jniName` and `flashJniName` make it) to sha256. */
-    public static Map<String, String> musicPins(String musicEngineKt) {
+    /** `MusicEngine.FILES` and `FLASH_FILES`: file name in jniLibs (as `jniName` and `flashJniName` make it) to sha256.
+     * ⚠ Not `V82_FILES`: the same two names built for older cores, only ever a download. Read too, they took the place of the real pins; bundled, they are refused as wrong files. */
+    public static Map<String, String> musicPins(String source) {
+        String musicEngineKt = source.replaceFirst("(?s)val V82_FILES\\b.*?\\n    \\)", "");
         Map<String, String> pins = new LinkedHashMap<>();
         int flash = musicEngineKt.indexOf("val FLASH_FILES");
         Matcher m = MUSIC_PIN.matcher(musicEngineKt);
@@ -61,26 +63,6 @@ public final class StagedLibs {
     }
 
     /**
-     * Pinned file to the same file as an APK carries it. The music engines' four programs are pinned as CI builds them, and the
-     * Android build strips them: `tools/stage_from_release.sh` takes the stripped ones out of Nightmare Mobile 1.6.487's APK and
-     * checks these same sums. ⚠ Bound to that pin: a new engine changes the pin, and its old stripped copy no longer passes.
-     */
-    static final Map<String, String> STRIPPED = new LinkedHashMap<>();
-    static {
-        STRIPPED.put("d9438a6ca4d4be5ef408b5e7013b1a45a2a935872c5409f6e0a8e049eae8769e",
-                "0b1b49986ffd8f8d5715a6c964aa53f75d067ebcf1d713801e16a10a92c739a1");  // libace_synth.so
-        STRIPPED.put("823638118f1667a7a42b53c031bd45c60b93af2d20e786faa960b8a5896f1a0a",
-                "3bf52fdd7b642d421d1008c02d55b75cdff76816ff4d689b49f16da5cc287723");  // libace_lm.so
-        STRIPPED.put("db2ee07cba235ba5ef1b9c69ea5f714b44b28bfd839ac9f5d4fd06a868604237",
-                "d45de54b157159844de63f9601faf59629e8fdc38df5546f89d26d1a78e1b987");  // libyue_synth.so
-        STRIPPED.put("1e8e19195ca78acc4955926b3008a6ba905628657988928d337d4d2d42fd1cb6",
-                "5ed4861b41ed3495de22b3b3a9418ec491823c7189a1e563cfc54ce58789259b");  // libyue_transcribe.so
-    }
-
-    /** Whether a file with sum [got] is the one [pin] names. */
-    public static boolean accepts(String pin, String got) { return got.equals(pin) || got.equals(STRIPPED.get(pin)); }
-
-    /**
      * What is wrong with [dir] against [pins], empty when nothing is. Only files named like [family] are looked at. A set that
      * is missing as a whole is a problem only when [required]: a clean clone builds without it.
      */
@@ -100,7 +82,7 @@ public final class StagedLibs {
         for (Map.Entry<String, String> p : pins.entrySet()) {
             if (!staged.remove(p.getKey())) { bad.add(p.getKey() + " is missing"); continue; }
             String got = sha256(new File(dir, p.getKey()));
-            if (!accepts(p.getValue(), got)) bad.add(p.getKey() + " is " + got.substring(0, 12) + ", the app pins " + p.getValue().substring(0, 12));
+            if (!got.equals(p.getValue())) bad.add(p.getKey() + " is " + got.substring(0, 12) + ", the app pins " + p.getValue().substring(0, 12));
         }
         for (String extra : staged) bad.add(extra + " is not pinned");
         return bad;
@@ -110,8 +92,9 @@ public final class StagedLibs {
         return problems(ditPins(ditEngineKt), ditlibs, Pattern.compile(".*\\.so"), required);
     }
 
-    public static List<String> musicProblems(String musicEngineKt, File jniLibs, boolean required) throws IOException {
-        return problems(musicPins(musicEngineKt), jniLibs, MUSIC_LIB, required);
+    /** The music engines are a download, so none in jniLibs is right; a build that carries them carries all of them, as pinned. */
+    public static List<String> musicProblems(String musicEngineKt, File jniLibs) throws IOException {
+        return problems(musicPins(musicEngineKt), jniLibs, MUSIC_LIB, false);
     }
 
     private static final Pattern CORE_PIN = Pattern.compile("(?m)^([0-9a-f]{40}) ([0-9a-f]{64})\\s*$");

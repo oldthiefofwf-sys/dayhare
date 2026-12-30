@@ -21,4 +21,10 @@
 271-hexagon-fa-key-bias DSP only
 273-hexagon-exp2-f16-v79 DSP only
 275-te-pieces speed, MOSS with its DiT kept loaded on the NPU
-277-mm-ex-heads-prefetch-end DSP only
+280-moss-snapref a character from one picture on MOSS: the NPU engine only
+291-no-wait-over-memory DSP only
+292-mm-ex-part-rope DSP only
+293-h3-fused-block MiniMax H3, a draft for the NPU
+301-h3-continue MiniMax H3 goes on from latents: the NPU engine only
+301b-h3-continue-abi113 its interface: the backend asks the GPU engine for 112
+311-hmx-queue-drain DSP only

@@ -32,7 +32,7 @@ class FakePhone(
     override fun videoModels() = installed.filter { it in ModelCatalog.video }
     var songs: List<ComfySong> = emptyList()
     override fun songModels() = songs
-    override fun songParts(kind: PartKind): ComfyPart? = if (songs.isEmpty()) null else
+    override fun songParts(kind: PartKind): ComfyPart? = if (songs.all { it.flash }) null else
         (if (kind == PartKind.CLIP) listOf("Qwen3-Embedding-0.6B-Q8_0.gguf" to ComfyNames.ACE_CLIP, "acestep-5Hz-lm-0.6B-Q8_0.gguf" to ComfyNames.ACE_PLANNER) else listOf("vae-BF16.gguf" to ComfyNames.ACE_VAE))
             .map { (n, s) -> PartFile(n, "/models/music/$n", s) }.let { fs -> ComfyPart(fs.joinToString("+") { it.slot }, kind, fs, fs.joinToString(" + ") { it.sign }) }
 
@@ -61,7 +61,10 @@ class FakePhone(
     private fun published(path: String): String? = path.removePrefix("/models/").split('/').takeIf { it.size == 2 }?.let { (id, slot) ->
         ModelCatalog.byId(id)?.let { s -> (s.files + s.builds.flatMap { b -> b.files }).firstOrNull { it.name == slot }?.url?.substringAfterLast('/') }
     }
-    override fun controls(spec: ModelSpec) = if (spec.family == Family.SD15_SWAP || spec.family == Family.SDXL_SWAP) listOf("canny", "depth", "openpose") else emptyList()
+    override fun controls(spec: ModelSpec) = if (spec.family == Family.SD15_SWAP || spec.family == Family.SDXL_SWAP) listOf("canny", "depth", "openpose") else if (spec.family == Family.ANIMA_DIT && animaControl) listOf("depth", "openpose") else emptyList()
+    /** Whether Anima's ControlNet is downloaded; the chip can run it. */
+    var animaControl = true
+    override fun steers(spec: ModelSpec) = if (spec.family == Family.ANIMA_DIT && com.abrah.nightmare.AnimaControl.fits(spec)) listOf("depth", "openpose") else super.steers(spec)
 
     private fun sign(kind: PartKind, spec: ModelSpec): List<Pair<String, String>> = if (spec in ModelCatalog.video) film(kind, spec) else when (kind) {
         PartKind.CLIP -> when (spec.family) {
@@ -71,7 +74,7 @@ class FakePhone(
             Family.QWEN21, Family.IDEOGRAM -> listOf("llm.gguf" to ComfyNames.QWEN3VL_8B)
             Family.ANIMA_DIT -> listOf("llm.gguf" to ComfyNames.QWEN3_06B)
             Family.MOSS -> listOf("llm.gguf" to ComfyNames.QWEN35_9B)
-            Family.KREA2, Family.IRIS, Family.FLUX3, Family.FIBO2, Family.H3IMAGE -> listOf("llm.gguf" to ComfyNames.QWEN3VL_4B)
+            Family.KREA2, Family.FLUX3, Family.FIBO2, Family.H3IMAGE -> listOf("llm.gguf" to ComfyNames.QWEN3VL_4B)
             else -> listOf("clip_v2.mnn" to "${spec.family} clip", "token_emb.bin" to "${spec.family} emb")
         }
         PartKind.VAE -> when (spec.family) {
@@ -79,7 +82,6 @@ class FakePhone(
             Family.FLUX2, Family.FLUX3, Family.FIBO2, Family.IDEOGRAM, Family.MOSS -> listOf("vae.safetensors" to ComfyNames.VAE_FLUX2)
             Family.KREA2, Family.ANIMA_DIT -> listOf("vae.safetensors" to ComfyNames.VAE_WAN)
             Family.QWEN21, Family.H3IMAGE -> listOf("vae.safetensors" to "another ${spec.family}")
-            Family.IRIS -> emptyList()
             else -> listOf("vae_decoder.bin" to "${spec.family} dec", "vae_encoder.bin" to "${spec.family} enc")
         }
     }
@@ -125,12 +127,15 @@ class FakePhone(
         return Pix(w, h, IntArray(w * h) { i -> (0xFF shl 24) or ((i % w * 255 / w) shl 16) or ((i / w * 255 / h) shl 8) or c }, false)
     }
 
-    override fun removers() = listOf(ModelCatalog.byId(ModelCatalog.RMBG3)!!)
-    /** ⭐ Null for every model but Anima's DiT, as on the phone. */
+    /** ⭐ Both removers, as [PhoneComfy] lists them: the quick one first. */
+    var removers = listOf(ComfyRemover.QUICK, ModelCatalog.byId(ModelCatalog.RMBG3)!!.let { ComfyRemover(it.id, it.label, it) })
+    override fun removers() = removers
+    /** ⭐ Null for every model but Anima's DiT and, on a newer chip, MOSS-Image, as on the phone: each has a file of its own. */
     var snapRef = true
-    override fun character(spec: ModelSpec): Boolean? = if (spec.family == Family.ANIMA_DIT) snapRef else null
+    var mossSnapRef: Boolean? = null
+    override fun character(spec: ModelSpec): Boolean? = when (spec.family) { Family.ANIMA_DIT -> snapRef; Family.MOSS -> mossSnapRef; else -> null }
     /** ⭐ The middle of the picture is its subject. */
-    override fun subject(p: Pix, remover: ModelSpec, on: RenderEvents): Mat =
+    override fun subject(p: Pix, remover: ComfyRemover, on: RenderEvents): Mat =
         Mat(p.w, p.h, FloatArray(p.w * p.h) { i -> if (i % p.w in p.w / 4 until p.w * 3 / 4 && i / p.w in p.h / 4 until p.h * 3 / 4) 1f else 0f })
 
     override fun upscale(p: Pix, upscaler: ComfyUpscaler, on: RenderEvents): Pix {
@@ -147,9 +152,10 @@ class FakePhone(
     override val device = "SM8750"
 
     companion object {
-        /** ⭐ Every picture and video model of the catalog, and ACE-Step. */
+        val FLASH = ComfySong(com.abrah.nightmare.music.MusicNode.FLASH, com.abrah.nightmare.music.MusicModel.FLASH_ID, com.abrah.nightmare.music.MusicModel.FLASH_LABEL, loras = false, flash = true)
+        /** ⭐ Every picture and video model of the catalog, ACE-Step and ACE-Music V1 Flash. */
         fun full(stepMs: Long = 0) = FakePhone((ModelCatalog.all + ModelCatalog.video).distinct().filter { !it.matte }, stepMs = stepMs)
-            .apply { songs = listOf(ComfySong(com.abrah.nightmare.music.MusicNode.TURBO, "acestep15_turbo", "ACE-Step 1.5", true)) }
+            .apply { songs = listOf(ComfySong(com.abrah.nightmare.music.MusicNode.TURBO, "acestep15_turbo", "ACE-Step 1.5", true), FLASH) }
         val NAMES = mapOf(
             ComfyNames.QWEN3_4B to "qwen_3_4b.gguf", ComfyNames.QWEN3_8B to "qwen_3_8b.gguf", ComfyNames.QWEN3_06B to "Qwen3-0.6B-Base.Q8_0.gguf",
             ComfyNames.QWEN3VL_4B to "Qwen_Qwen3-VL-4B-Instruct-Q4_0.gguf", ComfyNames.QWEN3VL_8B to "Qwen_Qwen3-VL-8B-Instruct-Q4_0.gguf", ComfyNames.QWEN35_9B to "Qwen3.5-9B-Q4_0.gguf",

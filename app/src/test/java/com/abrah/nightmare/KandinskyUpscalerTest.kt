@@ -1,0 +1,157 @@
+package com.abrah.nightmare
+
+import android.graphics.Bitmap
+import androidx.test.core.app.ApplicationProvider
+import java.io.ByteArrayOutputStream
+import java.io.File
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.GraphicsMode
+
+/**
+ * ⭐ Kandinsky, the upscaler that is a diffusion model ([UpscalerSpec.diffusion]): behind both buttons, never inside a render,
+ * in a backend of its own, and only on the chips that compute it right.
+ */
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+class KandinskyUpscalerTest {
+
+    private val ctx = ApplicationProvider.getApplicationContext<android.content.Context>()
+    private val spec = UpscalerCatalog.byId("upscaler_kandinsky")!!
+
+    /** ⚠ A JVM test is on no known chip, where it is not offered. */
+    @Before
+    fun anEightElite() = DeviceProbe.measuredForTest(DeviceProbe.Caps(79, 8, measured = true, soc = "SM8750"))
+
+    @After
+    fun tearDown() {
+        DeviceProbe.measuredForTest(null)
+        for (s in UpscaleSlot.entries) Prefs.setUpscalerForTest(s, null)
+        BackendProcess.modelsDir(ctx).deleteRecursively()
+        UpscalerCatalog.refresh(ctx)
+        DeviceProbe.hmxI8BadForTest(false)
+    }
+
+    private fun install(id: String, file: String) {
+        File(BackendProcess.modelsDir(ctx), id).apply { mkdirs() }.resolve(file).writeBytes(ByteArray(16) { 1 })
+        UpscalerCatalog.refresh(ctx)
+    }
+
+    private fun installKandinsky() {
+        install(spec.id, "upscaler.gguf")
+        sparseFile(File(spec.dir(ctx), spec.decoder!!.name), spec.decoder!!.bytes)
+        UpscalerCatalog.refresh(ctx)
+    }
+
+    @Test
+    fun itNeedsBothFilesAndBothArePinned() {
+        install(spec.id, "upscaler.gguf")
+        assertFalse("the model without its decoder cannot run", spec.installed(ctx))
+        installKandinsky()
+        assertTrue(spec.installed(ctx))
+        assertEquals(64, spec.builds.single().sha256!!.length)
+        assertEquals(64, spec.decoder!!.sha256.length)
+    }
+
+    @Test
+    fun itIsOfferedWhereTheMatrixUnitComputesItRight() {
+        fun runs(soc: String, arch: Int) = spec.buildFor(DeviceProbe.Caps(arch, 8, measured = true, soc = soc)) != null
+        assertTrue("8 Elite", runs("SM8750", 79))
+        assertTrue("8 Gen 3", runs("SM8650", 75))
+        assertFalse("8 Gen 2", runs("SM8550", 73))
+        assertFalse("8 Gen 1", runs("SM8450", 69))
+    }
+
+    /** ⚠ It ran with none of these until 2026-12-29: another mode than the one looked at on a phone. */
+    @Test
+    fun itsEngineStartsInTheModeItWasLookedAtIn() {
+        fun env(soc: String, arch: Int, noFusion: Boolean = false) = BackendProcess.restorerEnv(DeviceProbe.Caps(arch, 8, measured = true, soc = soc), noFusion)
+        assertEquals(mapOf("GGML_HEXAGON_W8A8" to "1", "GGML_HEXAGON_OPFUSION" to "246"), env("SM8750", 79))
+        assertEquals("0", env("SM8750", 79, noFusion = true)["GGML_HEXAGON_OPFUSION"])
+        assertEquals("below v79 unfused", "0", env("SM8650", 75)["GGML_HEXAGON_OPFUSION"])
+    }
+
+    /** ⭐ INT8 by [DitRoute]'s rule: never where this phone's products came out wrong, nor on a chip it was never offered on. */
+    @Test
+    fun itAsksForInt8OnlyWhereTheOtherModelsMay() {
+        fun int8(arch: Int) = BackendProcess.restorerEnv(DeviceProbe.Caps(arch, 8, measured = true, soc = "SM8750"), false)["GGML_HEXAGON_W8A8"]
+        assertEquals(listOf("1", "1", "1", null), listOf(75, 79, 81, 85).map(::int8))
+        assertTrue("still offered there", spec.runsOn(DeviceProbe.Caps(85, 8, measured = true, soc = "")))
+        DeviceProbe.hmxI8BadForTest(true)
+        try { assertNull("the self-test failed here", int8(79)) } finally { DeviceProbe.hmxI8BadForTest(false) }
+    }
+
+    @Test
+    fun aButtonRunsItAndARenderNeverDoes() {
+        installKandinsky()
+        for (slot in UpscaleSlot.entries) {
+            Prefs.setUpscalerForTest(slot, spec.id)
+            assertEquals(spec.id, UpscalerChoice.resolve(ctx, slot.id)?.id)
+            assertEquals("Hires fix and Enlarge keep the built-in", slot.id, UpscalerChoice.resolve(ctx, slot.id, quick = true)?.id)
+        }
+        assertNull("nothing else installed: they say so instead of taking minutes", UpscalerChoice.auto())
+        install("upscaler_realistic", "upscaler.bin")
+        assertEquals("upscaler_realistic", UpscalerChoice.auto())
+    }
+
+    private class Host(val base: OpHost = BackendHost) : OpHost by base {
+        val asked = mutableListOf<Int>()
+        var quick = 0
+        override suspend fun residentHandles(): Set<String>? = emptySet()
+        override suspend fun upscale(rgb: ByteArray, width: Int, height: Int, upscalerPath: String): Ops.Result<Ops.Upscaled> {
+            quick++; return Ops.Result.Err(501, "no")
+        }
+        override suspend fun restore(
+            rgb: ByteArray, width: Int, height: Int, upscalerPath: String, factor: Int, onProgress: (Ops.Progress) -> Unit,
+        ): Ops.Result<Ops.Upscaled> {
+            asked += factor
+            onProgress(Ops.Progress(1, 3, 10))
+            val out = ByteArrayOutputStream()
+            Bitmap.createBitmap(width * factor, height * factor, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.JPEG, 90, out)
+            return Ops.Result.Ok(Ops.Upscaled(out.toByteArray(), width * factor, height * factor, 1, 1))
+        }
+    }
+
+    private fun picture(): String {
+        val f = File(ctx.cacheDir, "kan.png")
+        f.outputStream().use { Bitmap.createBitmap(64, 96, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.PNG, 100, it) }
+        return f.absolutePath
+    }
+
+    @Test
+    fun itRunsInAnEngineOfItsOwnAtTheSizeAsked() = runBlocking {
+        installKandinsky()
+        val host = Host()
+        var started = 0
+        val steps = mutableListOf<String>()
+        for ((scale, factor) in listOf(2 to 2, 3 to 4, 4 to 4)) {
+            val images = ImageStore()
+            val r = Executor(host, images = images, android = ctx, switchKey = { true }, upscaleServer = { started++; true })
+                .run(MediaOutputNode.upscaleGraph(picture(), spec.id, scale), onProgress = { _, s, t -> steps += "$s/$t" })
+            assertNull(r.error)
+            val img = r.outputs["upscale"]!!.previewImage()!!
+            assertEquals("${scale}x", 64 * scale to 96 * scale, img.w to img.h)
+            assertEquals(factor, host.asked.last())
+        }
+        assertEquals("one engine of its own for each", 3, started)
+        assertEquals("never the quick route", 0, host.quick)
+        assertTrue("1/3" in steps)
+    }
+
+    @Test
+    fun withNoEngineOfItsOwnItSaysSoAndNeverRuns() = runBlocking {
+        installKandinsky()
+        val host = Host()
+        val r = Executor(host, android = ctx, switchKey = { true }, upscaleServer = { false }).run(MediaOutputNode.upscaleGraph(picture(), spec.id, 2))
+        assertTrue(r.runs.any { it.outcome == Outcome.FAILED && "engine of its own" in it.detail })
+        assertTrue(host.asked.isEmpty())
+    }
+}

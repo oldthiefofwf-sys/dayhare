@@ -114,6 +114,8 @@ class CreateView(
     val lastSeed: Long? = null,
     val estimateMs: Long? = null,
     val error: String? = null,
+    /** ⭐ Finish now ([com.abrah.nightmare.FinishNow]): null while the engine does not offer it, false where a tap would do nothing any more. */
+    val finish: Boolean? = null,
 )
 
 class CreateActions(
@@ -121,6 +123,7 @@ class CreateActions(
     val model: (ModelSpec) -> Unit = {},
     val generate: () -> Unit = {},
     val cancel: () -> Unit = {},
+    val finish: () -> Unit = {},
     val show: (Int) -> Unit = {},
     val open: () -> Unit = {},
     val favourite: () -> Unit = {},
@@ -157,7 +160,7 @@ fun CreateScreen(form: CreateForm, view: CreateView, act: CreateActions, modifie
             // ⭐ Sideways: the picture and the button beside the settings, not above them.
             Column(Modifier.weight(1f).fillMaxHeight().padding(start = SCREEN_GUTTER), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Box(Modifier.weight(1f).fillMaxWidth()) { Picture(form, view, act, Modifier.fillMaxSize()) }
-                GenerateBar(view, act.cancel, go, Modifier.windowInsetsPadding(BottomSafe))
+                GenerateBar(view, act, go, Modifier.windowInsetsPadding(BottomSafe))
             }
             Column(Modifier.weight(1f).fillMaxHeight().verticalScroll(scroll).then(sheet), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Settings(form, view, act)
@@ -170,7 +173,7 @@ fun CreateScreen(form: CreateForm, view: CreateView, act: CreateActions, modifie
                 Picture(form, view, act, Modifier.fillMaxWidth())
                 Settings(form, view, act)
             }
-            GenerateBar(view, act.cancel, go, sheet.padding(vertical = 8.dp).windowInsetsPadding(BottomSafe))
+            GenerateBar(view, act, go, sheet.padding(vertical = 8.dp).windowInsetsPadding(BottomSafe))
         }
     }
 }
@@ -265,16 +268,34 @@ private fun androidx.compose.foundation.layout.RowScope.Act(icon: ImageVector, w
     }
 }
 
-/** ⭐ The page's one yellow button, with what it costs; while it works, how far it is and the way to stop it. */
+/** ⭐ The page's one yellow button, with what it costs; while it works, the way to stop it, and beside that the way to have the picture as it is. */
 @Composable
-private fun GenerateBar(view: CreateView, onCancel: () -> Unit, onGenerate: () -> Unit, modifier: Modifier) {
+private fun GenerateBar(view: CreateView, act: CreateActions, onGenerate: () -> Unit, modifier: Modifier) {
+    val finish = view.finish.takeIf { view.generating } ?: return GenerateButton(view, act.cancel, onGenerate, modifier.fillMaxWidth())
+    Row(modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp)) {
+        GenerateButton(view, act.cancel, onGenerate, Modifier.weight(1f))
+        Surface(
+            onClick = act.finish, enabled = finish, shape = CircleShape,
+            color = if (finish) MaterialTheme.studio.action else MaterialTheme.colorScheme.surfaceContainerHighest,
+            contentColor = if (finish) MaterialTheme.studio.onAction else MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(1f).height(56.dp).semantics { role = Role.Button },
+        ) {
+            Row(Modifier.fillMaxSize().padding(horizontal = 12.dp), Arrangement.Center, Alignment.CenterVertically) {
+                Text(stringResource(R.string.finish_now), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+    }
+}
+
+@Composable
+private fun GenerateButton(view: CreateView, onCancel: () -> Unit, onGenerate: () -> Unit, modifier: Modifier) {
     val on = !view.generating && !view.busyElsewhere
     Surface(
         onClick = if (view.generating) onCancel else onGenerate, enabled = on || view.generating, shape = CircleShape,
         color = when { view.generating -> MaterialTheme.colorScheme.surfaceContainer; on -> MaterialTheme.studio.action; else -> MaterialTheme.colorScheme.surfaceContainerHighest },
         contentColor = when { view.generating -> MaterialTheme.colorScheme.onSurface; on -> MaterialTheme.studio.onAction; else -> MaterialTheme.colorScheme.onSurfaceVariant },
         border = if (view.generating) androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.studio.controlBorder) else null,
-        modifier = modifier.fillMaxWidth().height(56.dp).semantics { role = Role.Button },
+        modifier = modifier.height(56.dp).semantics { role = Role.Button },
     ) {
         Row(Modifier.fillMaxSize().padding(horizontal = 20.dp), Arrangement.Center, Alignment.CenterVertically) {
             Text(

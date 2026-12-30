@@ -1,5 +1,6 @@
 package com.abrah.nightmare.api.comfy
 
+import com.abrah.nightmare.ControlNetCatalog
 import com.abrah.nightmare.Family
 import com.abrah.nightmare.LoraLibrary
 import com.abrah.nightmare.ModelCatalog
@@ -137,12 +138,14 @@ internal object ComfySample {
     }
 
     fun clipSwap(phone: ComfyPhone, spec: ModelSpec, clip: ClipV): Map<String, String> =
-        if (clip.owner?.id == spec.id && clip.parts.isEmpty()) emptyMap()
+        if (clip.song != null) throw Unfit("the text encoder of ${clip.song.label} does not fit ${spec.label}, which makes pictures", phone.partsOf(spec, PartKind.CLIP)?.let { "\"${it.name}\"" })
+        else if (clip.owner?.id == spec.id && clip.parts.isEmpty()) emptyMap()
         else swap(phone, spec, PartKind.CLIP, clip.owner?.let { phone.partsOf(it, PartKind.CLIP)?.files } ?: clip.parts.flatMap { it.files }, clip.from, clip.parts.filter { it.any }.flatMap { it.files }.toSet())
 
     fun vaeSwap(phone: ComfyPhone, spec: ModelSpec, vae: VaeV): Map<String, String> =
-        if (vae.owner?.id == spec.id) emptyMap()
-        else if (vae.from == ComfyNodes.PIXEL_SPACE && spec.family != Family.IRIS) throw Unfit(
+        if (vae.song != null) throw Unfit("the VAE of ${vae.song.label} does not fit ${spec.label}, which makes pictures", phone.partsOf(spec, PartKind.VAE)?.let { "\"${it.name}\"" })
+        else if (vae.owner?.id == spec.id) emptyMap()
+        else if (vae.from == ComfyNodes.PIXEL_SPACE) throw Unfit(
             "\"${ComfyNodes.PIXEL_SPACE}\" is for a model that renders pixels, and ${spec.label} renders latents", phone.partsOf(spec, PartKind.VAE)?.let { "\"${it.name}\"" },
         )
         else swap(phone, spec, PartKind.VAE, vae.owner?.let { phone.partsOf(it, PartKind.VAE)?.files } ?: vae.part?.files.orEmpty(), vae.from, vae.part?.takeIf { it.any }?.files.orEmpty().toSet())
@@ -289,12 +292,13 @@ internal object ComfySample {
 
         // ---- reference pictures
         var refs = a.positive.references
-        // ⭐ Anima draws the CHARACTER of a picture (SnapRef): the pictures go on its own ports, never in as the one to edit.
+        // ⭐ Anima, and MOSS-Image on a newer chip, draw the CHARACTER of a picture (SnapRef): the pictures go on its own ports, never in as the one to edit.
         val character = refs.isNotEmpty() && !f.edit && phone.character(spec) != null
         if (character) {
-            if (phone.character(spec) == false) p.fail(a.positiveIn, "${spec.label} reads a character's picture with SnapRef, which is not on the phone", "install SnapRef in the app: Models, Tools; or no ReferenceLatent", NEEDS_SNAPREF)
+            if (phone.character(spec) == false) p.fail(a.positiveIn, "${spec.label} reads a character's picture with SnapRef, which is not on the phone", "install SnapRef in the app: Models, Tools; or no ReferenceLatent", NEEDS_SNAPREF,
+                mapOf("download" to com.abrah.nightmare.SnapRef.tool(f)))
             if (mask != null) p.fail(a.positiveIn, "${spec.label} does not read a character's picture while it redraws a masked part", "no ReferenceLatent, or no mask")
-            val room = com.abrah.nightmare.SnapRef.PORTS.size
+            val room = if (com.abrah.nightmare.SnapRef.takesMore(f, inpaint = false)) com.abrah.nightmare.SnapRef.PORTS.size else 1
             if (refs.sumOf { it.n } > room) p.fail(a.positiveIn, "${refs.sumOf { it.n }} reference pictures: ${spec.label} takes $room, a character each", "at most $room")
         } else if (refs.isNotEmpty()) {
             if (!f.edit) p.fail(a.positiveIn, "${spec.label} cannot read reference pictures", (phone.models().filter { it.family.edit }.takeIf { it.isNotEmpty() }
@@ -351,7 +355,7 @@ internal object ComfySample {
                     control = control?.let { c ->
                         val pic = Pixels.opaque(c.image.get(x).let { it[i % it.size] })
                         ControlJob(c.type!!, c.strength.coerceIn(0.0, 2.0), Pixels.centre(pic.w, pic.h, fit.outW, fit.outH).let { (cx, cy, cw, ch) -> Pixels.crop(pic, cx, cy, cw, ch) },
-                            ready = c.type == "canny" && Pixels.looksLikeEdges(pic))
+                            ready = c.type == "canny" && Pixels.looksLikeEdges(pic), end = c.end.takeIf { f == Family.ANIMA_DIT })
                     },
                     tiled = tiled,
                 ), on,
@@ -367,22 +371,33 @@ internal object ComfySample {
     /** The [Problem.type] of a workflow that waits for SnapRef's download. */
     const val NEEDS_SNAPREF = "snapref_not_installed"
 
+    /** …and for a ControlNet's. [Problem.extra] `download` says which, as the app's own offer does ([com.abrah.nightmare.NeedsDownload.tool]). */
+    const val NEEDS_CONTROL = "controlnet_not_installed"
+
     const val EMPTY_MASK = "the mask is empty, so there is nothing to redraw. LoadImage's MASK is the picture's transparent part: send a PNG with the area erased, or a black and white picture through LoadImageMask (channel red, white = redraw)"
 
     private fun control(p: PlanNode, spec: ModelSpec, c: ControlUse) {
         val phone = plan(p).phone
-        val swap = spec.family == Family.SD15_SWAP || spec.family == Family.SDXL_SWAP
-        fun canDo() = phone.models().filter { (it.family == Family.SD15_SWAP || it.family == Family.SDXL_SWAP) && ModelFeatures.CONTROLNET in it.featureSet }
-        if (!swap || ModelFeatures.CONTROLNET !in spec.featureSet) p.planner.failAt(
-            c.node, "${spec.label} cannot take a ControlNet",
-            canDo().takeIf { it.isNotEmpty() }?.let { "a model that can: " + names(it) } ?: "an \"SD 1.5 Swap\" or \"SDXL Swap\" model (none is installed), or no ControlNet",
+        val takes = phone.steers(spec)
+        fun canDo() = phone.models().filter { phone.steers(it).isNotEmpty() }
+        if (takes.isEmpty()) p.planner.failAt(
+            // ⭐ Anima 2.9B says why: Anima 2B, of the same name, takes one ([AnimaControl.fits]).
+            c.node, if (com.abrah.nightmare.AnimaControl.fits(spec)) "${spec.label} cannot take a ControlNet" else "${spec.label} is Anima 2.9B, and Anima's ControlNet was made for Anima 2B",
+            canDo().takeIf { it.isNotEmpty() }?.let { "a model that can: " + names(it) } ?: "an \"SD 1.5 Swap\", \"SDXL Swap\" or Anima 2B model (none that can is installed), or no ControlNet",
         )
         val installed = phone.controls(spec)
         if (c.type == null) p.planner.failAt(c.node, "\"${c.name}\" does not say which ControlNet it is", "canny, depth or openpose in ControlNetLoader")
+        if (c.type !in takes) p.planner.failAt(c.node, "${spec.label} takes no ${c.type} ControlNet", takes.joinToString(" or "))
         if (c.type !in installed) p.planner.failAt(
             c.node, "the ${c.type} ControlNet for ${spec.family.label} is not on the phone",
-            if (installed.isEmpty()) "download it in the app: Models, ControlNet" else "one that is: ${installed.joinToString()}",
+            if (installed.isEmpty()) "download it in the app: Models, Tools" else "one that is: ${installed.joinToString()}",
+            NEEDS_CONTROL, mapOf("download" to ControlNetCatalog.idFor(spec.family, c.type)),
         )
+        if (spec.family == Family.ANIMA_DIT) {
+            if (c.start > 0.0) p.planner.noteAt(c.node, "the ControlNet works from the first step: start_percent has no equal", "start_percent")
+        } else if (c.start > 0.0 || (c.end ?: 1.0) < 1.0) {
+            p.planner.noteAt(c.node, "the ControlNet works on every step: start_percent and end_percent have no equal on ${spec.label}. A lower strength loosens it", "end_percent")
+        }
     }
 
     fun names(specs: List<ModelSpec>): String = specs.joinToString { "\"${it.id}\"" }.ifEmpty { "none is installed" }

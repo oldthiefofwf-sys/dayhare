@@ -202,6 +202,122 @@ class CancelThenRunTest {
         assertFalse(ShadowProcess.wasKilled(4203))
     }
 
+    /** ⭐ GitHub #233: the local API's `unload` ends the process with the answer in hand, and its picture file does not stay. */
+    @Test
+    fun aPictureQuestionThatUnloadsIsAnsweredAndThenEndsTheProcess() {
+        answer = "a red fox in snow"
+        vlmProcess(ctx, 4209)
+        var out: Result<String>? = null
+        var early = true
+        val photo = android.graphics.Bitmap.createBitmap(40, 24, android.graphics.Bitmap.Config.ARGB_8888)
+        Thread {
+            out = runCatching {
+                VisionDescriber.onlyIfIdle {
+                    try { VisionDescriber.look(ctx, photo, VisionPrompts.question("What is it?", 50)) } finally {
+                        VisionDescriber.trim()
+                        early = ShadowProcess.wasKilled(4209)
+                    }
+                }
+            }
+        }.start()
+        until("answered") { out != null }
+        assertEquals("a red fox in snow", out!!.getOrThrow())
+        assertFalse("not under the answer", early)
+        assertTrue(ShadowProcess.wasKilled(4209))
+        assertEquals(emptyList<String>(), ctx.cacheDir.list().orEmpty().filter { it.startsWith("vlm-in-") })
+    }
+
+    /** ⭐ …and the API switched off under its question (its worker interrupted) stops the model's writing. */
+    @Test
+    fun aQuestionWhoseCallerIsGoneIsStopped() {
+        vlmProcess(ctx, 4210)
+        val t = Thread { runCatching { VisionDescriber.rewrite(ctx, VisionPrompts.Ask("system", "user", maxTokens = 50)) } }.apply { start() }
+        until("asked") { VlmService.MSG_DESCRIBE in got }
+        t.interrupt()
+        until("told to stop") { VlmService.MSG_STOP in got }
+        t.join()
+    }
+
+    private fun refusedAsRendering(): Boolean =
+        (runCatching { VisionDescriber.onlyIfIdle { } }.exceptionOrNull() as? VisionDescriber.Busy)?.message == VisionDescriber.RENDERING
+
+    /**
+     * ⭐ A caller on the network is told to come back from the moment a Run frees the memory until its checkpoint is up: that memory
+     * looks free all the while, and the vision model loaded beside the checkpoint.
+     */
+    @Test
+    fun aScriptsQuestionIsNotTakenWhileACheckpointIsStarting() {
+        vlmProcess(ctx, 4211)
+        val launched = runStarts()
+        until("the old answer's process is ended") { ShadowProcess.wasKilled(4211) }
+        Thread.sleep(300)
+        assertTrue("while the old process goes", refusedAsRendering())
+        vlmProcess(ctx, null)
+        until("the launch goes on") { launched() }
+
+        // The launch itself, held where it starts the process.
+        val lock = BackendProcess::class.java.getDeclaredField("launchLock").apply { isAccessible = true }
+            .get(BackendProcess) as java.util.concurrent.locks.ReentrantLock
+        lock.lock()
+        try {
+            scope.launch { ops.launchBackend() }
+            until("the launch waits at the lock") { lock.hasQueuedThreads() }
+            assertTrue("while the checkpoint loads", refusedAsRendering())
+        } finally {
+            lock.unlock()
+        }
+        until("answered again once it is over") { runCatching { VisionDescriber.onlyIfIdle { } }.isSuccess }
+    }
+
+    /** ⭐ The API switched off while a process is going leaves no service bound. */
+    @Test
+    fun aQuestionCutOffWhileAProcessIsGoingLeavesNothingBound() {
+        val shadow = shadowOf(ctx as android.app.Application)
+        answer = "ok"
+        try {
+            VisionDescriber.devicesOverride = "HTP0"
+            vlmProcess(ctx, 4212)
+            val first = ask()
+            until("answered") { first() != null }
+            VisionDescriber.devicesOverride = "none"
+            val t = Thread { runCatching { VisionDescriber.rewrite(ctx, VisionPrompts.Ask("system", "user", maxTokens = 50)) } }.apply { start() }
+            until("told to exit") { VlmService.MSG_EXIT in got }
+            t.interrupt()
+            t.join()
+            assertEquals(0, shadow.boundServiceConnections.size)
+        } finally {
+            VisionDescriber.devicesOverride = null
+            // The next test's process was not started on this one's sessions.
+            VisionDescriber::class.java.getDeclaredField("sentDevices").apply { isAccessible = true }.set(VisionDescriber, null)
+        }
+    }
+
+    /** ⭐ …and a backend that does not take the first signal is killed all the same, the thread still marked as interrupted. */
+    @Test
+    fun aBackendIsKilledWhenTheThreadThatEndsItIsInterrupted() {
+        var killed = 0
+        val stubborn = object : Process() {
+            override fun toString() = "Process[pid=4213, hasExited=false]"
+            override fun destroy() {}
+            override fun isAlive() = killed == 0
+            override fun exitValue() = if (killed == 0) throw IllegalThreadStateException() else 137
+            override fun waitFor(): Int { while (killed == 0) Thread.sleep(10); return 137 }
+            override fun getInputStream() = java.io.ByteArrayInputStream(ByteArray(0))
+            override fun getErrorStream() = java.io.ByteArrayInputStream(ByteArray(0))
+            override fun getOutputStream() = java.io.ByteArrayOutputStream()
+        }
+        var marked = false
+        val t = Thread {
+            runCatching { BackendProcess.end(stubborn, 5_000, ours = { true }, kill = { killed = it }) }
+            marked = Thread.currentThread().isInterrupted
+        }.apply { start() }
+        Thread.sleep(100)
+        t.interrupt()
+        t.join()
+        assertEquals(4213, killed)
+        assertTrue(marked)
+    }
+
     /** ⚠ Android reuses pids: a new process with a killed one's number is not one that is going. */
     @Test
     fun aNewProcessWithAKilledOnesNumberIsAnsweredAtOnce() {

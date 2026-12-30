@@ -6,6 +6,7 @@ import com.abrah.nightmare.ModelCatalog
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
@@ -146,6 +147,45 @@ class ComfyPlanTest {
         assertEquals("openpose" to 0.9, phone.jobs.single().control!!.let { it.type to it.strength })
         val e = refused(FakePhone("anythingv5", "absolutereality_swap"), classic("anythingv5", positive = "[\"12\",0]", more = more))
         assertTrue(e.message!!, "cannot take a ControlNet" in e.message!! && "absolutereality_swap" in e.message!!)
+    }
+
+    /** ⭐ Not Anima 2.9B: the engine refused the file there, after a download of 568 MB (Xiaomi 15, 2026-12-30). */
+    @Test fun anima29TakesNoControlNetAndSaysWhy() {
+        put("room.png", FakePhone.picture(512, 512))
+        val more = """,
+            "10":{"class_type":"LoadImage","inputs":{"image":"room.png"}},
+            "11":{"class_type":"ControlNetLoader","inputs":{"control_net_name":"anima-vace-depth.safetensors"}},
+            "12":{"class_type":"ControlNetApplyAdvanced","inputs":{"positive":["6",0],"negative":["7",0],"control_net":["11",0],"image":["10",0],"strength":0.8,"start_percent":0,"end_percent":0.5}}"""
+        val e = refused(FakePhone("anima_29b_preview", "anima_turbo_1_1"), classic("anima_29b_preview", positive = "[\"12\",0]", more = more))
+        assertTrue(e.message!!, "is Anima 2.9B" in e.message!! && "made for Anima 2B" in e.message!! && "a model that can" in e.message!! && "anima_turbo_1_1" in e.message!!)
+        assertFalse("nothing to download", "download it" in e.message!!)
+    }
+
+    /** ⭐ Anima's reads depth, and a pose through depth: strength and end_percent both reach it, an edge ControlNet does not. */
+    @Test fun animaTakesADepthControlNet() {
+        put("room.png", FakePhone.picture(512, 512))
+        fun more(file: String, end: Double = 0.5, start: Double = 0.0) = """,
+            "10":{"class_type":"LoadImage","inputs":{"image":"room.png"}},
+            "11":{"class_type":"ControlNetLoader","inputs":{"control_net_name":"$file"}},
+            "12":{"class_type":"ControlNetApplyAdvanced","inputs":{"positive":["6",0],"negative":["7",0],"control_net":["11",0],"image":["10",0],"strength":0.8,"start_percent":$start,"end_percent":$end}}"""
+        val anima = ModelCatalog.all.first { it.family == Family.ANIMA_DIT }.id
+        val phone = FakePhone(anima)
+        run(phone, classic(anima, positive = "[\"12\",0]", more = more("anima-vace-depth.safetensors")))
+        assertEquals(Triple("depth", 0.8, 0.5), phone.jobs.single().control!!.let { Triple(it.type, it.strength, it.end) })
+        // Switched off by its own settings, as in ComfyUI.
+        phone.jobs.clear()
+        run(phone, classic(anima, positive = "[\"12\",0]", more = more("depth", end = 0.0)))
+        assertNull(phone.jobs.single().control)
+        // The plain node has no end: the author's own.
+        phone.jobs.clear()
+        val plain = more("openpose").replace("ControlNetApplyAdvanced", "ControlNetApply").replace("\"positive\":[\"6\",0],\"negative\":[\"7\",0]", "\"conditioning\":[\"6\",0]").replace(Regex(",\"start_percent.*?\\}"), "}")
+        run(phone, classic(anima, positive = "[\"12\",0]", more = plain))
+        assertEquals("openpose" to null, phone.jobs.single().control!!.let { it.type to it.end })
+        val edges = refused(phone, classic(anima, positive = "[\"12\",0]", more = more("canny")))
+        assertTrue(edges.message!!, "takes no canny ControlNet" in edges.message!! && "depth or openpose" in edges.message!!)
+        phone.animaControl = false
+        val e = refused(phone, classic(anima, positive = "[\"12\",0]", more = more("depth")))
+        assertEquals(com.abrah.nightmare.AnimaControl.ID, e.problems.single { it.type == ComfySample.NEEDS_CONTROL }.extra["download"])
     }
 
     // ---- separate CLIP and VAE ---------------------------------------------------------------------------------------

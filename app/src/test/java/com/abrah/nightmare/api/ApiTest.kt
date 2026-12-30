@@ -236,6 +236,15 @@ class ApiTest {
         ))
         assertEquals("12", k["steps"])
         assertEquals("1.5", k["cfg"])
+        // ⭐ A variation seed of 0 is random here, so the answer names the number used, never "0".
+        val varied = A1111(ApiCore(androidx.test.core.app.ApplicationProvider.getApplicationContext(), com.abrah.nightmare.HarnessOps(
+            androidx.test.core.app.ApplicationProvider.getApplicationContext(),
+            object : com.abrah.nightmare.HarnessOps.Sink { override fun say(text: String, bad: Boolean) {} },
+        ), "test"))
+        fun subseed(sent: Long) = varied.knobsFor(sdxl, org.json.JSONObject().put("subseed", sent).put("subseed_strength", 0.2))["subseed"]!!.toLong()
+        assertTrue(subseed(0) > 0)
+        assertTrue(subseed(-1) > 0)
+        assertEquals(4294967295L, subseed(4294967295L))
         assertEquals("dpm_karras", k["scheduler"])
         // ⚠ A fixed canvas takes an aspect, never a size.
         assertEquals("2:3", k["aspect"])
@@ -475,5 +484,17 @@ class ApiTest {
         } finally {
             s.stop()
         }
+    }
+
+    /** ⭐ A program that asks for MOSS SFT by its 1.6.485 name still gets it. */
+    @Test
+    fun aModelsOldNameStillNamesIt() {
+        val all = com.abrah.nightmare.ModelCatalog.all
+        assertEquals("moss_image", A1111.named(all, "MOSS-Image SFT (8 steps)")?.id)
+        assertEquals(com.abrah.nightmare.HexAnima.MOSS_Q8_ID, A1111.named(all, "MOSS-Image SFT Q8_0 (8 steps, cleaner detail)")?.id)
+        assertEquals("today's name and the id as before", "moss_image", A1111.named(all, all.first { it.id == "moss_image" }.label)?.id)
+        assertEquals("a name until 1.6.491", com.abrah.nightmare.MossModes.FOUR, A1111.named(all + com.abrah.nightmare.ModelCatalog.byId(com.abrah.nightmare.MossModes.FOUR)!!, "MOSS-Image SFT (4 steps)")?.id)
+        assertEquals(null, A1111.named(all, "MOSS-Image SFT (99 steps)"))
+        assertEquals("not installed, not offered", null, A1111.named(emptyList(), "MOSS-Image SFT (8 steps)"))
     }
 }

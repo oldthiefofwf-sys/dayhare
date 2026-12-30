@@ -183,6 +183,7 @@ class CreateSession internal constructor(private val vm: HarnessViewModel) {
                 forming?.end()
                 val live = FormingRun(f.width to f.height, seed, vm.viewModelScope) { frame = it }
                 forming = live
+                val ended = com.abrah.nightmare.FinishNow.taken
                 if (shows) live.begin()
                 val r = vm.runBeside(
                     built.workflow,
@@ -222,10 +223,12 @@ class CreateSession internal constructor(private val vm: HarnessViewModel) {
                 }
                 val took = SystemClock.elapsedRealtime() - at
                 val p = progress
-                if (!f.hires) RunProgress.record(s.id, p.prepMs ?: 0L, took, p.decodeMsAt(SystemClock.elapsedRealtime()))
+                // ⚠ Nor does a picture somebody ended early: its steps are not the model's.
+                val whole = ended == com.abrah.nightmare.FinishNow.taken
+                if (whole && !f.hires) RunProgress.record(s.id, p.prepMs ?: 0L, took, p.decodeMsAt(SystemClock.elapsedRealtime()))
                 // ⚠ A pass out of the cache counts no steps, and so teaches nothing.
                 val end = SystemClock.elapsedRealtime()
-                store.edit().putString(TIMES + s.id, pace(s).with(f, s, first.end(end), second?.end(end)).toString()).apply()
+                if (whole) store.edit().putString(TIMES + s.id, pace(s).with(f, s, first.end(end), second?.end(end)).toString()).apply()
                 vm.keepResult(
                     img.id, flow = built.workflow, batchId = batch, batchLabel = if (batch != null) "seed $seed" else "",
                     from = CreateForm.SAVED, times = mapOf(com.abrah.nightmare.ui.ResultFilter.TOTAL_MS_KEY to took),

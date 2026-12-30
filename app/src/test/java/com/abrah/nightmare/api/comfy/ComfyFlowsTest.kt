@@ -25,10 +25,12 @@ import com.abrah.nightmare.canvas.COMFY_EDIT
 import com.abrah.nightmare.canvas.COMFY_I2I
 import com.abrah.nightmare.canvas.COMFY_INPAINT
 import com.abrah.nightmare.canvas.COMFY_LORA
+import com.abrah.nightmare.canvas.COMFY_MUSIC_FLASH
 import com.abrah.nightmare.canvas.COMFY_PARTS
 import com.abrah.nightmare.canvas.COMFY_UPSCALE
 import com.abrah.nightmare.canvas.OFFERED_RECIPES
 import com.abrah.nightmare.canvas.RECIPES
+import com.abrah.nightmare.canvas.comfyFlashWorkflow
 import com.abrah.nightmare.canvas.comfyMusicWorkflow
 import com.abrah.nightmare.canvas.comfyPictureToVideoWorkflow
 import com.abrah.nightmare.canvas.comfyPointedAt
@@ -102,7 +104,8 @@ class ComfyFlowsTest {
     @Test fun thePageHoldsComfysFlowsAndTheFacesAlone() {
         assertEquals(COMFY_PARTS, OFFERED_RECIPES.first().id)
         assertEquals("no id twice", RECIPES.size, RECIPES.map { it.id }.toSet().size)
-        for (r in OFFERED_RECIPES.filter { it.comfy }) {
+        // ⚠ But for ACE-Music V1 Flash, which ComfyUI's own template loads with Load Checkpoint: it is published as one file.
+        for (r in OFFERED_RECIPES.filter { it.comfy && it.id != COMFY_MUSIC_FLASH }) {
             val g = r.build().graph
             assertTrue("${r.id} has one of the app's own nodes", g.nodes.all { ComfyCanvas.has(it.type) })
             assertFalse("${r.id}: the model, its CLIP and its VAE come from three loaders", g.nodes.any { it.type == "comfy.CheckpointLoaderSimple" })
@@ -191,6 +194,34 @@ class ComfyFlowsTest {
         assertTrue(j.style.isNotBlank() && j.lyrics.isNotBlank() && j.mp3)
     }
 
+    @Test fun aSongFromFlashsFlow() {
+        fake = FakePhone(ModelCatalog.byId("krea2_turbo")!!.let(::listOf)).apply { songs = listOf(FakePhone.FLASH) }
+        SelectedModel.set(app, "krea2_turbo")
+        val w = comfyFlashWorkflow()
+        run(w.graph).clip("Save Audio (Advanced)")
+        val j = fake.sung.single()
+        assertEquals(listOf(MusicNode.FLASH, MusicNode.DEFAULT_SECONDS.toInt(), 15, "ab3"), listOf(j.song.id, j.seconds, j.steps, j.sampler))
+        assertTrue(j.style.isNotBlank() && j.lyrics.isNotBlank() && j.mp3 && !j.score)
+        // ⚠ On the phone it said abc_repetition_penalty was set: its 1.005 had been written as 1.01.
+        assertEquals("nothing was set, so there is nothing to say", emptyList<String>(), notes(w.graph))
+        for (type in ComfyCanvas.TYPES) for (s in type.slots) (s.input.default as? Double)?.let { d ->
+            assertEquals("${type.name} ${s.key}", d, type.widgets.first { it.name == s.key }.default!!.toDouble(), 0.0)
+        }
+        // The prompt the app finds in it is the caption, and no picture model takes the flow over.
+        val write = comfyPrompts(w.graph).first!!
+        assertEquals("caption", comfyPromptKey(write))
+        assertEquals(emptyMap<String, Any>(), comfyPointedAt(w.graph, ModelCatalog.byId("z_image_turbo")!!))
+        // ⭐ What the engine does not read takes no room on the node; the score's port is there to be wired.
+        val t = ComfyCanvas.of(write.type)!!
+        assertEquals(listOf("caption", "lyrics", "duration", "seed", "use_abc"), t.settings(write).map { it.key })
+        assertTrue(t.inputsFor(write).map { it.name }.toString(), t.inputsFor(write).any { it.name == "abc" } && t.inputsFor(write).none { it.name == "plan_mode.plan" })
+        assertEquals(listOf("caption", "lyrics"), t.prose)
+        val set = write.copy(params = write.params + mapOf("music_temperature" to "0.8", "abc_top_p" to "0.90"))
+        assertEquals("one that was set is seen", listOf("music_temperature"), t.settings(set).map { it.key } - t.settings(write).map { it.key }.toSet())
+        fake.songs = emptyList()
+        assertTrue(run(w.graph).runs.joinToString { it.detail }.contains(MusicModel.FLASH_LABEL))
+    }
+
     @Test fun aModelThatIsNotThereIsSaidByItsName() {
         fake = FakePhone("krea2_turbo")
         SelectedModel.set(app, "krea2_turbo")
@@ -276,6 +307,9 @@ class ComfyFlowsTest {
         run(flow(COMFY_CONTROL, "absolutereality_swap")).fine()
         assertEquals("canny" to 0.9, fake.jobs.single().control!!.let { it.type to it.strength })
         fake.jobs.clear()
+        run(flow(COMFY_CONTROL, ModelCatalog.all.first { it.family == Family.ANIMA_DIT }.id)).fine()
+        assertEquals("Anima by its depth, as its author has it", Triple("depth", 0.8, 0.5), fake.jobs.single().control!!.let { Triple(it.type, it.strength, it.end) })
+        fake.jobs.clear()
         run(flow(COMFY_CONTROL, "krea2_turbo")).fine()
         assertEquals("a model that takes none gives way to one that does", Family.SD15_SWAP, fake.jobs.single().spec.family)
     }
@@ -323,8 +357,40 @@ class ComfyFlowsTest {
         assertEquals(1, j.references.size)
         fake.snapRef = false
         fake.jobs.clear()
-        assertNotNull("SnapRef is not installed", run(flow(COMFY_CHARACTER, "krea2_turbo").withParams("KSampler", mapOf("seed" to "9"))).error)
+        val none = run(flow(COMFY_CHARACTER, "krea2_turbo").withParams("KSampler", mapOf("seed" to "9")))
+        assertNotNull("SnapRef is not installed", none.error)
+        assertEquals("…and is offered", com.abrah.nightmare.NeedsDownload.SNAPREF, none.missing)
         assertTrue(fake.jobs.isEmpty())
+    }
+
+    /** ⭐ MOSS-Image's SnapRef is another file than Anima's, and draws one character. */
+    @Test fun aCharacterOnMossAsksForItsOwnFile() {
+        val moss = ModelCatalog.all.first { it.family == Family.MOSS }.id
+        pick(512, 768)
+        val g = flow(COMFY_CHARACTER, "krea2_turbo").withParams("Load Diffusion Model", mapOf("unet_name" to moss))
+        fake.mossSnapRef = false
+        assertEquals(com.abrah.nightmare.NeedsDownload.SNAPREF_MOSS, run(g).missing)
+        fake.mossSnapRef = true
+        run(g.withParams("KSampler", mapOf("seed" to "9"))).fine()
+        assertEquals(1, fake.jobs.single().references.size)
+    }
+
+    /** ⭐ What is not on the phone yet is offered by the run itself: the ControlNet the flow names, and the quick remover where there is none. */
+    @Test fun aRunOffersWhatItMisses() {
+        pick(512, 512)
+        fake.animaControl = false
+        assertEquals(com.abrah.nightmare.AnimaControl.ID, run(flow(COMFY_CONTROL, ModelCatalog.all.first { it.family == Family.ANIMA_DIT }.id)).missing)
+        fake.removers = emptyList()
+        assertEquals(com.abrah.nightmare.NeedsDownload.CUTOUT, run(flow(COMFY_CUTOUT, "krea2_turbo")).missing)
+    }
+
+    /** ⭐ Remove background starts on the quick remover; Use on RMBG 3.0 sets that one. */
+    @Test fun useOnARemoverSetsItsLoader() {
+        val g = flow(COMFY_CUTOUT, "krea2_turbo")
+        val loader = "Load Background Removal Model"
+        assertEquals(com.abrah.nightmare.segment.Cutout.ID, g.byId.getValue(loader).params["bg_removal_name"])
+        assertEquals(mapOf(loader to mapOf("bg_removal_name" to ModelCatalog.RMBG3)), comfyPointedAt(g, ModelCatalog.byId(ModelCatalog.RMBG3)!!))
+        assertEquals(emptyMap<String, Any>(), comfyPointedAt(flow(COMFY_PARTS, "krea2_turbo"), ModelCatalog.byId(ModelCatalog.RMBG3)!!))
     }
 
     // ---- once it is open --------------------------------------------------------------------------------------------------

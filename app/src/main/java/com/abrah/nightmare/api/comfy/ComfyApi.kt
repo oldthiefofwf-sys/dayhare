@@ -195,7 +195,7 @@ class ComfyApi(private val phone: ComfyPhone, private val files: ComfyFiles, bus
 
     private fun models(folder: String?): Any {
         val of = linkedMapOf(
-            "checkpoints" to { phone.models().map { it.id } }, "diffusion_models" to { (phone.models().filter { it.isDit } + phone.videoModels()).map { it.id } + phone.songModels().map { it.name } },
+            "checkpoints" to { phone.models().map { it.id } + phone.songModels().filter { it.flash }.map { it.name } }, "diffusion_models" to { (phone.models().filter { it.isDit } + phone.videoModels()).map { it.id } + phone.songModels().filter { !it.flash }.map { it.name } },
             "text_encoders" to { phone.parts(PartKind.CLIP).map { it.name } }, "vae" to { phone.parts(PartKind.VAE).map { it.name } }, "loras" to { phone.loras() },
             "controlnet" to { phone.models().flatMap { phone.controls(it) }.distinct() }, "upscale_models" to { phone.upscalers().map { it.id } }, "embeddings" to { emptyList<String>() },
         )

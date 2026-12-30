@@ -29,11 +29,11 @@ object BackendProcess {
 
     private const val TAG = "BackendProcess"
 
-    /** ⭐ Anima's and Iris's ggml-hexagon fusions: all but `MUL_MAT_ADD` (bit 8) — see the launch env. */
+    /** ⭐ Anima's ggml-hexagon fusions: all but `MUL_MAT_ADD` (bit 8) — see the launch env. */
     internal const val ANIMA_OPFUSION = "246"
 
     /** ⭐ The families whose adds `MUL_MAT_ADD` computes wrong — see the launch env. */
-    internal val NO_MM_ADD_FUSION = setOf(Family.ANIMA_DIT, Family.IRIS)
+    internal val NO_MM_ADD_FUSION = setOf(Family.ANIMA_DIT)
 
     /** ⭐ The pixels a wired reference is encoded at below v79 (~0.5 MP, 724²) — see the launch env. */
     internal const val REF_CAP_PIXELS = 524_288
@@ -82,6 +82,15 @@ object BackendProcess {
     /** ⭐ Engine `dit/115`: HMX stays on but runs no fp16 kernel; flash attention, convolutions and the rest take HVX. */
     const val I8ONLY_KEY = "GGML_HEXAGON_HMX_I8ONLY"
 
+    /**
+     * ⭐ Engine `dit/302`: one frame of a 3D convolution (the full Wan and Qwen decoders, Wan's start picture) on the INT8 unit. ⚠ The engine has it ON
+     * unless "0", and only where [I8ONLY_KEY] is set, so the app says "0" there ([I8_UNIT]) until its pictures have been judged on a phone.
+     */
+    const val CONV3D_I8_KEY = "NM_CONV3D_I8"
+
+    /** ⚠ The one place that asks the DiT engine for the INT8 unit alone: never [I8ONLY_KEY] without [CONV3D_I8_KEY] (`Int8UnitTest`). */
+    internal val I8_UNIT = mapOf(I8ONLY_KEY to "1", CONV3D_I8_KEY to "0")
+
     /** ⭐ Engine `dit/211`: Q4_1 weights through INT8 HMX too. Wan alone sets it ([hmxEnv]). */
     const val W8A8_Q4_1_KEY = "GGML_HEXAGON_W8A8_Q4_1"
 
@@ -103,7 +112,10 @@ object BackendProcess {
      * the person's pick ([DitRoute.int8]).
      */
     internal fun hmxEnv(spec: ModelSpec?, caps: DeviceProbe.Caps, tinyDecoder: String? = null): Map<String, String> =
-        unitEnv(spec, caps, tinyDecoder) + qwenFusedEnv(spec, DitRoute.int8(spec, caps)) + fusedEnv(spec, DitRoute.int8(spec, caps))
+        unitEnv(spec, caps, tinyDecoder) + qwenFusedEnv(spec, DitRoute.int8(spec, caps) || int8Turbo(spec, caps)) + fusedEnv(spec, DitRoute.int8(spec, caps))
+
+    /** ⭐ Qwen Image 2.1 Turbo on the INT8 unit alone: measured there with its fused blocks. ⚠ An import keeps the old graph, as it always ran. */
+    private fun int8Turbo(spec: ModelSpec?, caps: DeviceProbe.Caps): Boolean = spec != null && spec.qwenOnSChip(caps) && spec.i8HmxOn(caps)
 
     /** ⭐ Pure: [QWEN21_FUSED_KEY] off for every Qwen Image 2.1 launch that does not run in [int8]; empty for the rest. */
     internal fun qwenFusedEnv(spec: ModelSpec?, int8: Boolean): Map<String, String> =
@@ -113,8 +125,60 @@ object BackendProcess {
     internal fun fusedEnv(spec: ModelSpec?, int8: Boolean): Map<String, String> = when {
         !int8 || spec?.id !in DitRoute.INT8_PICKS -> emptyMap()
         spec?.family == Family.FLUX3 -> mapOf(FLUX3_FUSED_KEY to "1")
+        spec?.family == Family.H3IMAGE -> emptyMap()  // fused in fp16 too, by [h3FusedEnv]
         else -> mapOf(FIBO2_FUSED_KEY to "1")
     }
+
+    /** ⭐ Pure: a chip somebody measured or the table names, v79, with fp16 HMX, whose fusions work: what the S25's runs speak for. */
+    private fun likeTheS25(caps: DeviceProbe.Caps, noFusion: Boolean): Boolean =
+        caps.qualcomm && !caps.ditNoHmx && !noFusion && caps.arch == 79 && (caps.measured || caps.soc.uppercase() in DeviceProbe.SOC_TO_ARCH)
+
+    /**
+     * ⭐ Pure: engine `dit/253`, Wan's q, k, v and first feed-forward layer as fused ops. The engine fuses only when asked, and the app
+     * asks only for [WAN_FUSED] on v79: a new Wan model or chip stays off until somebody measures it and adds it here.
+     */
+    internal fun wanFusedEnv(spec: ModelSpec?, caps: DeviceProbe.Caps, noFusion: Boolean): Map<String, String> =
+        if (spec?.id in WAN_FUSED && likeTheS25(caps, noFusion)) mapOf(WAN_FUSED_KEY to "1") else emptyMap()
+
+    /** ⭐ Engine `dit/253`: Wan's fused ops, off unless "1" ([wanFusedEnv]). */
+    const val WAN_FUSED_KEY = "NM_WAN_FUSED"
+
+    /**
+     * ⭐ Pure: engine `dit/293`, MiniMax H3's blocks from fused ops, for the turbo file ([ModelCatalog.isH3Turbo]) on v79. Measured on the S25
+     * (2026-12-27, 1280x704, 22 frames): 54 to 60 s a step against 83 to 104 in 16-bit, 33.3 dB from a graphics card's clip; 8-bit drawn and looked at
+     * too. H3 Image the same (2026-12-29): 1024² in 59 to 65 s against 75 to 77, the lowest free memory no lower.
+     * ⚠ Not run, so off: FastH3's file, H3 Reference, a person's own GGUF, v81.
+     */
+    internal fun h3FusedEnv(measuredFile: Boolean, caps: DeviceProbe.Caps, noFusion: Boolean): Map<String, String> =
+        if (measuredFile && likeTheS25(caps, noFusion)) mapOf(H3_FUSED_KEY to "1") else emptyMap()
+
+    /** ⭐ Engine `dit/293`: H3's fused blocks, off unless "1" ([h3FusedEnv]). */
+    const val H3_FUSED_KEY = "NM_H3_FUSED"
+
+    /**
+     * ⭐ The 5B models. Turbo at 832x480 on the S25: sampling 16 % faster in 8-bit, 15 % in 16-bit; the 5B with Fun Control's speed LoRA 12 % in 8-bit.
+     * ⚠ Not measured, so off: both 14B, the 1.3B, and any of them on v81.
+     */
+    private val WAN_FUSED = setOf("wan22_ti2v_turbo", "wan22_fun5b_control")
+
+    /**
+     * ⭐ Pure: engine `dit/289`, a FLUX.2 decode in the largest pieces that fit. Its group norm takes its statistics from the tile, so the
+     * 256 px tiles of a run that reads a picture gave plain skies and walls square patches of another colour (`docs/VAE-TILES.md`).
+     * The value is the MB that stay free: the engine reads the free RAM at the decode itself and takes one piece, two large tiles, 512 px tiles, or
+     * today's when there is no room. [elsewhere]: the GPU or the CPU does part of this launch.
+     * ⚠ FLUX.3 and Fibo 2.0 have the same decoder and stay with their tiles: neither has run with it.
+     * ⚠ v79 only. Below it the engine has a budget of 1.5 to 2.75 GiB and a real 8 Gen 3 refused such a buffer; a buffer the DSP
+     * cannot map at its first use ends the engine, which no check on the free RAM sees.
+     */
+    internal fun decodeWholeEnv(spec: ModelSpec?, caps: DeviceProbe.Caps, noFusion: Boolean, elsewhere: Boolean): Map<String, String> =
+        if ((spec?.family == Family.FLUX2 || spec?.family == Family.MOSS) && !elsewhere && likeTheS25(caps, noFusion)) mapOf(DECODE_WHOLE_KEY to DECODE_KEEPS_MB.toString()) else emptyMap()
+
+    /** ⭐ Engine `dit/289` ([decodeWholeEnv]). */
+    const val DECODE_WHOLE_KEY = "NM_VAE_DECODE_WHOLE"
+
+    /** ⭐ At 1024x1024 two large tiles then ask for 3,660 MB free and 512 px tiles for 2,664. The S25 had 3.3 to 4.1 GB there and never fell under
+     * 2,714 MB. Either way the square patches are gone. 1500 would have let Klein's two tiles go down to about 1.7 GB. */
+    private const val DECODE_KEEPS_MB = 2000
 
     private fun unitEnv(spec: ModelSpec?, caps: DeviceProbe.Caps, tinyDecoder: String?): Map<String, String> = when {
         spec == null -> emptyMap()
@@ -124,7 +188,7 @@ object BackendProcess {
         !spec.noHmxOn(caps) -> emptyMap()
         spec.i8HmxOn(caps) -> buildMap {
             put(W8A8_KEY, "1")
-            put(I8ONLY_KEY, "1")
+            putAll(I8_UNIT)
             // ⭐ Wan's 30 Q4_1 weights are 88 % of a step on HVX: 376 s of sampling without this, 27.5 with it (`docs/ENGINE-PERF.md` §6d).
             if (spec.family == Family.WAN) put(W8A8_Q4_1_KEY, "1")
             when {
@@ -145,9 +209,18 @@ object BackendProcess {
      */
     internal fun upscalerHmxEnv(caps: DeviceProbe.Caps): Map<String, String> = when {
         !caps.qualcomm || !caps.ditNoHmx || caps.arch < ModelCatalog.DIT_V73_MIN_ARCH -> emptyMap()
-        caps.ditI8Hmx -> mapOf(W8A8_KEY to "1", I8ONLY_KEY to "1")
+        caps.ditI8Hmx -> mapOf(W8A8_KEY to "1") + I8_UNIT
         else -> mapOf(NO_HMX_KEY to "0")
     }
+
+    /**
+     * ⭐ Pure: what an upscale-only launch gets for the diffusion upscaler ([UpscalerSpec.diffusion], engine `dit/310`): a DiT, so the 8-bit
+     * matrix unit and the fusions it was measured with on the S25 (2026-12-29). ⚠ The engine reads these once, when it first opens the NPU: hence a
+     * launch of its own ([restorerServer]) and not a header of the request. ⚠ Below v79 unfused, as every DiT there. ⚠ INT8 by [DitRoute]'s
+     * rule: v75 to v81, and not once this phone's INT8 self-test failed; elsewhere it runs in 16 bit.
+     */
+    internal fun restorerEnv(caps: DeviceProbe.Caps, noFusion: Boolean): Map<String, String> =
+        upscalerHmxEnv(caps) + (if (caps.arch in 75..81 && !DeviceProbe.hmxI8Bad) mapOf(W8A8_KEY to "1") else emptyMap()) + mapOf("GGML_HEXAGON_OPFUSION" to if (noFusion || (caps.known && caps.arch < ModelCatalog.DIT_MIN_ARCH)) "0" else ANIMA_OPFUSION)
 
     /**
      * ⭐ Pure: on an INT8-only chip this model's own decoder runs on the NPU too (engine `dit/178`, the INT8 2D convolution).
@@ -366,6 +439,9 @@ object BackendProcess {
         return describeExit(exit.code)
     }
 
+    /** ⭐ The engine ended by itself: killed or crashed, not stopped by this app and not one that only stopped answering. */
+    fun endedByItself(): Boolean = awaitExit(1_500) && lastExit?.byApp != true
+
     /** ⚠ Pure, so the JVM tests reach it: Android's 128 + signal convention. */
     fun describeExit(code: Int): String? = when (code) {
         0 -> null
@@ -483,6 +559,11 @@ object BackendProcess {
      */
     @Volatile
     var upscalerServer: Boolean = false
+        private set
+
+    /** ⭐ …and that it was started for the diffusion upscaler ([restorerEnv]); it serves the others too. */
+    @Volatile
+    var restorerServer: Boolean = false
         private set
 
     /**
@@ -848,8 +929,8 @@ object BackendProcess {
      * stacks two copies (four on a real 8 Gen 2), full-frame and at tile 16 alike; with `vae=CPU` it is the v79
      * picture, 180 s against 64. ⚠ Only a known v73-class chip: v75 and up decode it right, v69 runs all on the CPU.
      */
-    internal fun v73CpuVae(spec: ModelSpec?, caps: DeviceProbe.Caps): Boolean =
-        QwenDecode.onCpu(spec, caps)
+    internal fun v73CpuVae(spec: ModelSpec?, caps: DeviceProbe.Caps, small: Boolean = false): Boolean =
+        QwenDecode.onCpu(spec, caps, small = small)
 
     /** ⭐ This launch decodes Qwen on a v73 NPU ([QwenDecode]): only then is a failed or wrong picture held against it. */
     @Volatile
@@ -1153,6 +1234,8 @@ object BackendProcess {
          * honestly reports nothing held.
          */
         upscalerOnly: Boolean = false,
+        /** ⭐ …for the diffusion upscaler ([restorerEnv]). */
+        restorer: Boolean = false,
         /** ⭐ [ContextKey.memoryBudget]: `DIT_MAX_VRAM` and `all=disk` for this launch. */
         memoryBudget: String? = null,
         /** ⭐ [ContextKey.npu]: no GPU route for this launch, whatever the setting. */
@@ -1173,6 +1256,10 @@ object BackendProcess {
         parts: String? = null,
         /** ⭐ [ContextKey.vaePieces]: a picture too large for the VAE to take whole. */
         vaePieces: Boolean = false,
+        /** ⭐ [ContextKey.control]: Anima's ControlNet beside its model. */
+        control: Boolean = false,
+        /** ⭐ [ContextKey.clip]: the clip this launch is for, held whole or streamed by the memory free now. */
+        clip: DitMemoryPlan.Clip? = null,
     ): Start =
         // ⚠⚠ [launchLock] for the whole launch: the API, OpService and the UI all reach here, and two starts at
         // once orphaned one (A won the port; B's monitor cleared `process` and the key for A, so A was never held,
@@ -1212,6 +1299,8 @@ object BackendProcess {
                 // ⭐ The model's own resolution ([ModelSpec.dir]) — Local Dream's folder when the
                 // files are there and not here ([LocalDreamModels]).
                 val model = ModelCatalog.byId(modelId)?.dir(context) ?: File(modelsDir(context), modelId)
+                // ⭐ A mode with every file in its sibling's folder has none of its own yet ([MossModes.FULL]).
+                if (MossModes.groupOf(modelId) != null && !model.isDirectory && ModelCatalog.byId(modelId)?.installed(context) == true) model.mkdirs()
                 // ⚠ Only an ordinary launch needs a model directory. An
                 // upscale-only server has none by definition.
                 if (!upscalerOnly && !model.isDirectory) {
@@ -1255,7 +1344,7 @@ object BackendProcess {
                     ditBytes = ditBytesOf(context, spec) + ownLoraBytesOf(context, spec),
                     gpuWhole = gpuWhole(spec),
                     gpu = dit && !npu && !diagnosing && DitGpu.runs(spec),
-                    snapRef = snapRef, snapRefStyle = snapRefStyle, snapRefWeighed = snapRefStrength != null,
+                    snapRef = snapRef, snapRefStyle = snapRefStyle, snapRefWeighed = snapRefStrength != null, control = control, clip = clip,
                     vaePieces = vaePieces,
                 )
                 // ⭐⭐ GitHub #105: Klein 9B on the GPU route only when free RAM holds its streamed footprint now; short of it
@@ -1358,9 +1447,9 @@ object BackendProcess {
                 // ⭐ A model this chip cannot run in any way we have ([ModelSpec.chipBlocked]): refused, not 3 minutes
                 // of noise. ⚠ Not under Diagnose: ⋮ Test the NPU is how a fix for it would be found.
                 if (!upscalerOnly && !diagnosing && spec?.chipBlocked(DeviceProbe.caps()) == true) return@withContext Start.Failed(
-                    if (spec.int8VideoBlocked(DeviceProbe.caps())) "${spec.label} needs the NPU's 8-bit mode here, which is switched off or failed its check on this phone"
-                    // ⭐ GitHub #219: a model with no 8-bit route, on a phone whose fp16 is wrong ([ModelSpec.fp16Refused]).
-                    else if (spec.fp16Refused(DeviceProbe.caps())) context.getString(R.string.video_fp16_blocked, spec.label)
+                    if (spec.int8Blocked(DeviceProbe.caps())) "${spec.label} needs the NPU's 8-bit mode here, which is switched off or failed its check on this phone"
+                    // ⭐ GitHub #219: a model with no 8-bit route, on a phone whose fp16 is wrong ([ModelSpec.videoFp16Blocked]).
+                    else if (spec.videoFp16Blocked(DeviceProbe.caps())) context.getString(R.string.video_fp16_blocked, spec.label)
                     else "${spec.label} does not run on the ${DeviceProbe.chipName(DeviceProbe.caps().soc)} yet: " +
                         "every way of running it there gives noise"
                 )
@@ -1473,7 +1562,7 @@ object BackendProcess {
                         ).joinToString(":"),
                     )
                     put("DSP_LIBRARY_PATH", runtime.absolutePath)
-                    if (upscalerOnly) putAll(upscalerHmxEnv(hmxCaps(context, DeviceProbe.caps())))
+                    if (upscalerOnly) hmxCaps(context, DeviceProbe.caps()).let { c -> putAll(if (restorer) restorerEnv(c, HexFallback.noFusion(context)) else upscalerHmxEnv(c)) }
                     // ⭐⭐ ggml-hexagon asks FastRPC for its skel by bare name, so
                     // the runtime dir holding the skels AND the platform
                     // defaults must both be on the DSP search path — dropping
@@ -1490,6 +1579,7 @@ object BackendProcess {
                         else putAll(qwenFusedEnv(spec, int8 = false))  // Diagnose's NPU legs get no INT8 switch, so they are 16-bit
                         launchedI8Hmx = !diagnosing && spec?.i8HmxOn(hc) == true
                         launchedInt8Pick = !diagnosing && DitRoute.int8(spec, hc)
+                        launchedSmall = if (diagnosing) null else DitGpu.smallNow(context, spec, hc)
                         // ⭐ GitHub #219: what a relaunch after a failed self-test is compared with ([hmxRoute]).
                         launchedHmxRoute = if (diagnosing) null else hmxRoute(spec, hc, gpuRoute)
                         // ⭐ The DiT stays loaded between pictures where it fits ([DitMemoryPlan.keepsDit], engine `dit/171`).
@@ -1502,7 +1592,7 @@ object BackendProcess {
                         if (ditOnCpu(DeviceProbe.caps()) && !diagnosing) put("NM_DIT_BACKEND", BlankDiagnosis.CPU_ALL)
                         // ⭐ GitHub #143: Qwen 2.1's decode on a v73 NPU (8 Gen 2, 8s Gen 3, 8s Gen 4) stacks the picture
                         // into copies, full-frame or tiled. On the CPU it is the v79 picture ([v73CpuVae], `docs/DEVICES.md` §3b).
-                        if (v73CpuVae(spec, hc) && !diagnosing) put("NM_DIT_BACKEND", BlankDiagnosis.CPU_VAE)
+                        if (v73CpuVae(spec, hc, small = "NM_DIT_TAESD" in this) && !diagnosing) put("NM_DIT_BACKEND", BlankDiagnosis.CPU_VAE)
                         // ⭐ The NPU's HVX thread count: video's 4 ([hvxEnv]). The v69 trial's 3 is Diagnose-only since the
                         // HexAnima route took [Prefs.v69Npu] (GitHub #104). ⚠ Before the diagnostic file, which still beats it.
                         putAll(hvxEnv(spec?.family, false))
@@ -1561,6 +1651,12 @@ object BackendProcess {
                         // would hold the whole picture, any chip ([DitMemoryPlan.launch]).
                         memPlan?.refCapPixels?.let { put("NM_REF_CAP_PIXELS", it.toString()) }
                         memPlan?.vaeTile?.let { put("NM_VAE_TILE_LATENT", it.toString()) }
+                        if (!diagnosing) {
+                            val noFusion = HexFallback.noFusion(context)
+                            putAll(wanFusedEnv(spec, hc, noFusion))
+                            putAll(h3FusedEnv(ModelCatalog.h3FusedRan(spec, model), hc, noFusion))
+                            putAll(decodeWholeEnv(spec, hc, noFusion, elsewhere = gpuRoute || get("NM_DIT_BACKEND") != null))
+                        }
                         // ⭐ FLUX.3 Klein edits (GitHub #72): a `krea2` launch is an editor to the backend only with a
                         // vision tower (Fibo) or this, so without it the Image edit flow's picture went in as img2img at
                         // 1.0 and came back a new picture. With it the engine takes sd.cpp's own reference preset for
@@ -1568,8 +1664,9 @@ object BackendProcess {
                         // ⭐ MiniMax H3 Image the same (GitHub #149): `dit/100` reads the pictures as H3's reference blocks.
                         // ⚠ Not for its image to image ([ContextKey.plainStart]).
                         if (spec?.family == Family.FLUX3 || (spec?.family == Family.H3IMAGE && !plainStart)) put("NM_DIT_NATIVE_EDIT", "1")
-                        // ⭐ SnapRef on Anima (`dit/190`, [ContextKey.snapRef]): the adapter, and the backend's leave to pass a reference.
-                        if (snapRef > 0) putAll(SnapRef.env(context, snapRef, snapRefStrength, snapRefStyle, hc.arch))
+                        // ⭐ SnapRef on Anima (`dit/190`) and MOSS (`dit/280`, [ContextKey.snapRef]): the adapter, and the backend's leave to pass a reference.
+                        if (control) putAll(AnimaControl.env(context))
+                        if (snapRef > 0) putAll(SnapRef.env(context, snapRef, snapRefStrength, snapRefStyle, hc.arch, spec?.family))
                         // ⭐⭐ Anima, on ANY chip: every fusion but `MUL_MAT_ADD` (ggml-hexagon's bit 8;
                         // 246 = the other six). That fusion computes Anima's adds wrong and the picture
                         // comes back black. ⚠ It replaced `OPFILTER=ADD` (1.6.141–145), which was right
@@ -1577,16 +1674,13 @@ object BackendProcess {
                         // adapted layer, and a LoRA render ×2.7 (148 s at 1024²). This: 74 s, pictures
                         // byte-identical with and without a LoRA, at v79 and the S25 forced to v75
                         // (`docs/ANIMA-GGML.md` §3).
-                        // ⭐ Iris too: a Linear's bias then a second add (a block bias, a position table)
-                        // rendered noise on the NPU and right on the CPU; with this mask, the same
-                        // picture in the same 52 s at 512² (`docs/IRIS.md`).
                         if (spec?.family in NO_MM_ADD_FUSION) put("GGML_HEXAGON_OPFUSION", ANIMA_OPFUSION)
                         // ⭐ A chip that ran short of VTCM runs unfused ([HexFallback]).
                         if (HexFallback.noFusion(context)) put("GGML_HEXAGON_OPFUSION", "0")
                         // ⭐⭐ Below v79, unfused: the 8 Gen 3 regression from 1.6.251 to 1.6.272 (Wan 2.2 14B all noise,
                         // Fibo failing; Saved #7721-7761). Below v79 every DiT streams, and a streamed graph fused NOTHING
                         // until `dit/060` (1.6.256), which turned `MUL_MAT_ADD` on for them, the fusion that computes adds
-                        // wrong for Anima and Iris above. Off is 1.6.251's state. The S25 forced to v75 (Wan 14B 480x832
+                        // wrong for Anima above. Off is 1.6.251's state. The S25 forced to v75 (Wan 14B 480x832
                         // 1 s): the same 700 MB compute, sampling 126 s against 138 fused, both clean; a real 8 Gen 3 owed.
                         if (belowV79) put("GGML_HEXAGON_OPFUSION", "0")
                         // ⭐ MOSS-Image's Qwen3.5 is not Qwen2's vocabulary: the engine reads its tokenizer.json from here
@@ -1661,7 +1755,8 @@ object BackendProcess {
                     where = if (dit) launchedMode(routeWhere(spec, gpuRoute, hmxCaps(context, DeviceProbe.caps()), ownEngine), env) else "NPU",
                     engine = if (dit) DitEngine.pin + (if (hexTiles != null) " + HexAnima" else "") else QnnPack.SDK,
                     memory = if (dit && memPlan != null) {
-                        RunFacts.ditMemory(memPlan, spectrum = "NM_SPECTRUM" in env, keepsRunners = "NM_KEEP_RUNNERS" in env, availBytes = ditDevice.availBytes)
+                        RunFacts.ditMemory(memPlan, spectrum = "NM_SPECTRUM" in env, keepsRunners = "NM_KEEP_RUNNERS" in env, availBytes = ditDevice.availBytes) +
+                            listOfNotNull(RunFacts.decoder(spec.family, env, DitDecoder.full(spec.id), ownRoute = hexTiles != null))
                     } else RunFacts.qnnMemory("--lowram" in cmd),
                 )
                 launched?.let { say("running: ${it.where}; engine ${it.engine}; ${it.memory.joinToString("; ")}") }
@@ -1690,9 +1785,10 @@ object BackendProcess {
                 // there is no context key and nothing for the readout to name.
                 launchedKey = if (upscalerOnly) null else ContextKey(
                     ModelCatalog.backendTypeOf(modelId), modelId, res.width, res.height, memoryBudget, npu, flowShift, plainStart, snapRef, snapRefStrength, snapRefStyle, ownEngine, parts,
-                    vaePieces,
+                    vaePieces, control,
                 )
                 upscalerServer = upscalerOnly
+                restorerServer = upscalerOnly && restorer
                 appContext = context.applicationContext
                 // ⭐⭐ Hold the process priority up for as long as this backend
                 // is resident — not just while a render is in flight. See
@@ -1762,6 +1858,7 @@ object BackendProcess {
                     process = null
                     launchedKey = null
                     upscalerServer = false
+                    restorerServer = false
                     // ⚠ Same guard as the rest of this block: only when THIS
                     // is still the live process. A relaunch already replaced
                     // it and already re-started the keep-alive service for
@@ -1789,10 +1886,17 @@ object BackendProcess {
         kill: (Int) -> Unit = { android.os.Process.killProcess(it) },
     ) {
         p.destroy()
-        if (p.waitFor(graceMs, java.util.concurrent.TimeUnit.MILLISECONDS)) return
-        val pid = pidIn(p.toString())
-        if (pid != null && p.isAlive && ours(pid)) runCatching { kill(pid) } else runCatching { p.destroyForcibly() }
-        p.waitFor(2, java.util.concurrent.TimeUnit.SECONDS)
+        // ⚠ The local API switched off interrupts its thread here: no more grace then, but it is ended all the same.
+        var interrupted = false
+        try {
+            val gone = try { p.waitFor(graceMs, java.util.concurrent.TimeUnit.MILLISECONDS) } catch (e: InterruptedException) { interrupted = true; false }
+            if (gone) return
+            val pid = pidIn(p.toString())
+            if (pid != null && p.isAlive && ours(pid)) runCatching { kill(pid) } else runCatching { p.destroyForcibly() }
+            p.waitFor(2, java.util.concurrent.TimeUnit.SECONDS)
+        } finally {
+            if (interrupted) Thread.currentThread().interrupt()
+        }
     }
 
     internal fun pidIn(text: String): Int? = Regex("""\bpid=(\d+)""").find(text)?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it > 1 }
@@ -1814,6 +1918,7 @@ object BackendProcess {
             process = null
             launchedKey = null
             upscalerServer = false
+            restorerServer = false
             was
         }
         appContext?.let { BackendKeepAliveService.release(it, BackendKeepAliveService.BACKEND) }
@@ -1918,6 +2023,16 @@ object BackendProcess {
     @Volatile
     private var launchedI8Hmx = false
 
+    /** ⭐ The small decoder's file this launch could take ([DitGpu.smallNow]); null = the full one. */
+    @Volatile
+    private var launchedSmall: String? = null
+
+    /**
+     * ⭐ Pure: the running engine decodes with the other decoder than the next Run should: Auto or Full was chosen since ([DitDecoder]), or the
+     * missing file came in ([DitGpu.launchTinyDecoder]). ⚠ Not in [ContextKey], as [i8HmxStale]'s; both go through [HarnessOps.ensureBackend].
+     */
+    internal fun decoderStale(launched: String?, now: String?): Boolean = launched != now
+
     /** ⭐ This launch ran INT8, Auto's or picked ([DitRoute.int8]). */
     @Volatile
     private var launchedInt8Pick = false
@@ -1966,7 +2081,7 @@ object BackendProcess {
     /** [i8HmxStale] against the running process, with the caps as a launch reads them. */
     fun i8HmxStale(context: Context, spec: ModelSpec?): Boolean =
         spec != null && spec.isDit && hmxCaps(context, DeviceProbe.caps()).let {
-            i8HmxStale(launchedI8Hmx, spec, it) || launchedInt8Pick != DitRoute.int8(spec, it)
+            i8HmxStale(launchedI8Hmx, spec, it) || launchedInt8Pick != DitRoute.int8(spec, it) || decoderStale(launchedSmall, DitGpu.smallNow(context, spec, it))
         }
 
     /**
@@ -2055,7 +2170,8 @@ object BackendProcess {
 
     /** ⭐ This launch followed an abnormal end, and has not rendered since: its first map failure teaches nothing. */
     @Volatile
-    private var launchAfterAbnormalEnd = false
+    internal var launchAfterAbnormalEnd = false
+        private set
 
     /** ⭐ A map failure asked for a clean restart instead of a smaller budget ([takeCleanRestart]). */
     @Volatile

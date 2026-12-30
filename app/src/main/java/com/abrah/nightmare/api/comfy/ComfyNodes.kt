@@ -15,7 +15,7 @@ import kotlin.math.sqrt
  * list, none of its code: what each does here is the app's own render ([ComfySample]) or [Pixels].
  */
 object ComfyNodes {
-    /** ⭐ ComfyUI's entry in Load VAE for a model that renders pixels and has none (Iris here). */
+    /** ⭐ ComfyUI's entry in Load VAE for a model that renders pixels and has none. ⚠ No model here does since Iris left: known, never offered. */
     const val PIXEL_SPACE = "pixel_space"
 
     // ---- the inputs, in few words ------------------------------------------------------------------------------------
@@ -33,14 +33,15 @@ object ComfyNodes {
     private fun file(name: String, required: Boolean = true, tip: String? = null, options: (ComfyPhone) -> List<String>, resolve: (ComfyPhone, String) -> ComfyNames.Pick<*>?) =
         In(name, "COMBO", required, options = options, resolve = resolve, tip = tip)
 
-    internal fun seed(name: String) = In(name, "INT", true, 0L, 0.0, 18446744073709551615.0, tip = "The same seed gives the same picture.")
+    internal fun seed(name: String) = In(name, "INT", true, 0L, 0.0, 18446744073709551615.0, tip = "The same seed gives the same result.")
     private fun steps(default: Long = 20, max: Long = 10000) = int("steps", default, 1, max)
     private fun cfg(default: Double = 8.0) = float("cfg", default, 0.0, 100.0, 0.1, tip = "1.0 on the distilled models (Z-Image Turbo, FLUX.2 Klein, Krea 2 Turbo…), about 7 on SD 1.5 and 5 on SDXL.")
     private val denoise = float("denoise", 1.0, 0.0, 1.0, tip = "1.0 makes a new picture. 0.4 to 0.8 keeps that much less of the one it starts from.")
 
     private val samplerName = In(
         "sampler_name", "COMBO",
-        options = { phone -> (ComfySamplers.samplers(phone.models().map { it.family }) + (if (phone.videoModels().isEmpty() && phone.songModels().isEmpty()) emptyList() else ComfySamplers.CLIPS)).distinct().ifEmpty { listOf("euler") } },
+        options = { phone -> (ComfySamplers.samplers(phone.models().map { it.family }) + (if (phone.videoModels().isEmpty() && phone.songModels().isEmpty()) emptyList() else ComfySamplers.CLIPS) +
+            (if (phone.songModels().any { it.flash }) ComfySamplers.FLASH else emptyList())).distinct().ifEmpty { listOf("euler") } },
         // ⚠ Any sampler some model here has passes this list; whether THIS model has it is the sampler node's to say.
         near = { phone, v -> phone.models().map { it.family }.distinct().map { ComfySamplers.near(v, it) }.distinct().joinToString(" or ") { "\"$it\"" }.ifEmpty { null } },
     )
@@ -125,9 +126,13 @@ object ComfyNodes {
     /** What makes a vision tower of a prompt node: its pictures become the render's reference pictures. */
     private fun PlanNode.refer(c: CondV, pictures: List<ImageV>): CondV = c.copy(references = c.references + pictures)
 
-    private fun checked(phone: ComfyPhone, v: String): ComfyNames.Pick<*>? = ComfyNames.model(phone, v)
+    private fun checked(phone: ComfyPhone, v: String): ComfyNames.Pick<*>? = ComfyNames.model(phone, v) ?: ComfyNames.songFile(phone, v)
 
-    private fun PlanNode.checkpoint(input: String): com.abrah.nightmare.ModelSpec = str(input).let { id -> planner.phone.models().first { it.id == id } }
+    /** ⭐ Load Checkpoint's three: a picture model with its own CLIP and VAE, or a music model that is one file. */
+    private fun PlanNode.checkpoint(input: String): List<Any?> = str(input).let { id ->
+        planner.phone.models().firstOrNull { it.id == id }?.let { listOf(ModelV(it), ClipV(it, emptyList(), it.id), VaeV(it, null, it.id)) }
+            ?: planner.phone.songModels().first { it.name == id }.let { listOf(SongModelV(it), ClipV(null, emptyList(), it.name, it), VaeV(null, null, it.name, it)) }
+    }
 
     /** ⭐ Load Diffusion Model lists the video and music models too, as ComfyUI's does. */
     private fun PlanNode.network(input: String): Any = str(input).let { id ->
@@ -187,13 +192,13 @@ object ComfyNodes {
     private val loaders = listOf(
         NodeDef(
             "CheckpointLoaderSimple", "Load Checkpoint", "model/loaders",
-            listOf(file("ckpt_name", options = { p -> p.models().map { it.id } }, resolve = ::checked, tip = "The models installed on the phone, with their own text encoder and VAE.")),
+            listOf(file("ckpt_name", options = { p -> p.models().map { it.id } + p.songModels().filter { it.flash }.map { it.name } }, resolve = ::checked, tip = "The models installed on the phone, with their own text encoder and VAE.")),
             listOf(out("MODEL"), out("CLIP"), out("VAE")),
-            about = "Lists every installed picture model, the DiT ones too (Z-Image, FLUX, Qwen…): its CLIP and VAE outputs are the model's own.",
-        ) { val s = checkpoint("ckpt_name"); listOf(ModelV(s), ClipV(s, emptyList(), s.id), VaeV(s, null, s.id)) },
+            about = "Lists every installed picture model, the DiT ones too (Z-Image, FLUX, Qwen…), and ACE-Music V1 Flash: its CLIP and VAE outputs are the model's own.",
+        ) { checkpoint("ckpt_name") },
         NodeDef(
             "UNETLoader", "Load Diffusion Model", "model/loaders",
-            listOf(file("unet_name", options = { p -> (p.models() + p.videoModels()).map { it.id } + p.songModels().map { it.name } }, resolve = { p, v -> ComfyNames.anyModel(p, v) ?: ComfyNames.song(p, v) }), pick("weight_dtype", "default", "fp8_e4m3fn", "fp8_e4m3fn_fast", "fp8_e5m2")),
+            listOf(file("unet_name", options = { p -> (p.models() + p.videoModels()).map { it.id } + p.songModels().filter { !it.flash }.map { it.name } }, resolve = { p, v -> ComfyNames.anyModel(p, v) ?: ComfyNames.song(p, v)?.takeIf { !it.value.flash } }), pick("weight_dtype", "default", "fp8_e4m3fn", "fp8_e4m3fn_fast", "fp8_e5m2")),
             MODEL, about = "weight_dtype does nothing: the phone runs the file in the precision it has.",
         ) {
             if (str("weight_dtype") != "default") note("weight_dtype does nothing here: the model runs in the precision its file has", "weight_dtype")
@@ -216,7 +221,7 @@ object ComfyNodes {
         },
         NodeDef(
             "VAELoader", "Load VAE", "model/loaders",
-            listOf(file("vae_name", options = { p -> p.parts(PartKind.VAE).map { it.name } + if (p.models().any { it.family == Family.IRIS }) listOf(PIXEL_SPACE) else emptyList() },
+            listOf(file("vae_name", options = { p -> p.parts(PartKind.VAE).map { it.name } },
                 resolve = { p, v -> if (v == PIXEL_SPACE) ComfyNames.Pick(v, v, true) else ComfyNames.part(p, PartKind.VAE, v) },
                 tip = "VAEs on the phone: a model's own (\"model id/file\") or a loose .safetensors in the models folder's _vae.")),
             listOf(out("VAE")), about = "The VAE really is swapped for the one named, when it has the layout the model's latents need.",
@@ -239,7 +244,7 @@ object ComfyNodes {
             "ControlNetLoader", "Load ControlNet Model", "model/loaders",
             listOf(In("control_net_name", "COMBO", options = { p -> p.models().flatMap { p.controls(it) }.distinct().ifEmpty { listOf("canny", "depth", "openpose") } },
                 resolve = { _, v -> ComfyNames.Pick(v, ComfyNames.control(v) ?: v, ComfyNames.control(v) == null) }, tip = "canny, depth or openpose; a file name that says one of them is taken for it.")),
-            listOf(out("CONTROL_NET")), about = "For \"SD 1.5 Swap\" and \"SDXL Swap\" models only: canny, depth and openpose.",
+            listOf(out("CONTROL_NET")), about = "\"SD 1.5 Swap\" and \"SDXL Swap\" models take canny, depth and openpose; Anima takes depth and openpose, from one file.",
         ) { listOf(ControlV(ComfyNames.control(str("control_net_name")), str("control_net_name"))) },
         NodeDef(
             "SetUnionControlNetType", "Set Union ControlNet Type", "model/conditioning/controlnet",
@@ -251,7 +256,7 @@ object ComfyNodes {
         ) { listOf(planner.phone.upscalers().first { it.id == str("model_name") }) },
         NodeDef(
             "LoadBackgroundRemovalModel", "Load Background Removal Model", "model/loaders",
-            listOf(file("bg_removal_name", options = { p -> p.removers().map { it.id } }, resolve = ComfyNames::remover, tip = "RMBG 3.0, installed in the app under Models.")), listOf(out("BACKGROUND_REMOVAL", "bg_model")),
+            listOf(file("bg_removal_name", options = { p -> p.removers().map { it.id } }, resolve = ComfyNames::remover, tip = "BiRefNet (seconds, any phone) or RMBG 3.0 (finer, about a minute), installed in the app under Models.")), listOf(out("BACKGROUND_REMOVAL", "bg_model")),
         ) { listOf(RemoverV(planner.phone.removers().first { it.id == str("bg_removal_name") })) },
     )
 
@@ -299,7 +304,7 @@ object ComfyNodes {
         ) { listOf(cond("conditioning").copy(guidance = float("guidance"))) },
         NodeDef(
             "ReferenceLatent", "Set Reference Latent", "model/conditioning", listOf(link("conditioning", "CONDITIONING"), link("latent", "LATENT", required = false)), COND,
-            about = "Pictures to edit or to borrow from, for the edit models (FLUX.2, Qwen Image 2.1, FLUX.3, Fibo 2, MiniMax H3 Image): up to 4. On Anima the character of one or two pictures, with SnapRef installed.",
+            about = "Pictures to edit or to borrow from, for the edit models (FLUX.2, Qwen Image 2.1, FLUX.3, Fibo 2, MiniMax H3 Image): up to 4. On Anima the character of one or two pictures, on MOSS-Image (8 Elite or newer) of one, with SnapRef installed.",
         ) {
             val c = cond("conditioning")
             val l = any("latent") as? LatentV
@@ -390,20 +395,18 @@ object ComfyNodes {
         NodeDef(
             "ControlNetApplyAdvanced", "Apply ControlNet", "model/conditioning/controlnet",
             listOf(positive, negative, link("control_net", "CONTROL_NET"), image, float("strength", 1.0, 0.0, 10.0), float("start_percent", 0.0, 0.0, 1.0, 0.001), float("end_percent", 1.0, 0.0, 1.0, 0.001), vaeOption),
-            listOf(out("CONDITIONING", "positive"), out("CONDITIONING", "negative")), about = "One ControlNet a render, on every step; strength 0 to 2.",
+            listOf(out("CONDITIONING", "positive"), out("CONDITIONING", "negative")), about = "One ControlNet a render; strength 0 to 2. On Anima end_percent counts (its author suggests strength 0.8 and end_percent 0.5); the SD models have it on every step.",
         ) {
-            val s = float("start_percent")
-            val e = float("end_percent")
-            if (s > 0.0 || e < 1.0) note("the ControlNet works on every step: start_percent and end_percent have no equal. A lower strength loosens it", "end_percent")
-            listOf(control(cond("positive"), float("strength")), cond("negative"))
+            // ⚠ Whether they count is the model's matter ([ComfySample.control]).
+            listOf(control(cond("positive"), float("strength"), float("start_percent"), float("end_percent")), cond("negative"))
         },
     )
 
-    private fun PlanNode.control(c: CondV, strength: Double): CondV {
-        if (strength == 0.0) return c
+    private fun PlanNode.control(c: CondV, strength: Double, start: Double = 0.0, end: Double? = null): CondV {
+        if (strength == 0.0 || end != null && end <= start) return c
         if (strength > 2.0) note("strength ${LoraSpec.number(strength)} is brought to 2, the engine's most", "strength")
         val net = any("control_net") as ControlV
-        return c.copy(controls = c.controls + ControlUse(net.type, net.name, image("image"), strength, id))
+        return c.copy(controls = c.controls + ControlUse(net.type, net.name, image("image"), strength, id, start, end))
     }
 
     private fun PlanNode.shifted(factor: Double? = null, exponent: Double? = null): Any {
@@ -487,7 +490,7 @@ object ComfyNodes {
             listOf(anyModel, seed("seed"), steps(), cfg(), samplerName, scheduler, positive, negative, anyLatent, denoise), LATENT,
             about = "One render of the phone's own engine. The next KSampler starts from this one's picture. At most ${ComfySample.STEPS_MAX} steps and ${ComfySample.BATCH_MAX} pictures a batch.",
         ) {
-            val out = (any("model") as? SongModelV)?.let { ComfyClips.song(this, it) }
+            val out = (any("model") as? SongModelV)?.let { if (it.song.flash) ComfyClips.flash(this, it) else ComfyClips.song(this, it) }
                 ?: ComfySample.sample(this, ComfySample.Ask(model(), cond("positive"), cond("negative"), float("cfg"), str("sampler_name"), str("scheduler"), int("steps"), float("denoise"), long("seed"), latent("latent_image")))
             onRun { x -> out.run(x); null }
             listOf(out)
@@ -712,7 +715,7 @@ object ComfyNodes {
         },
         NodeDef("RemoveBackground", "Remove Background", "image/background removal", listOf(link("bg_removal_model", "BACKGROUND_REMOVAL"), image), listOf(out("MASK", "mask")),
             about = "White is the subject. To cut it out: InvertMask, then JoinImageWithAlpha.") {
-            val r = (any("bg_removal_model") as RemoverV).spec; val i = image("image")
+            val r = (any("bg_removal_model") as RemoverV).remover; val i = image("image")
             listOf(MaskV(id, i.n, i.w, i.h) { x -> i.get(x).map { x.phone.subject(Pixels.opaque(it), r, x.on) } }.also { m -> onRun { x -> m.get(x); null } })
         },
         NodeDef("ImagePadForOutpaint", "Pad Image for Outpainting", "image/transform", listOf(image, int("left", 0, 0, EDGE, 8), int("top", 0, 0, EDGE, 8), int("right", 0, 0, EDGE, 8), int("bottom", 0, 0, EDGE, 8), int("feathering", 40, 0, EDGE)), listOf(out("IMAGE"), out("MASK")),
@@ -848,6 +851,7 @@ object ComfyNodes {
     private fun primitive(cls: String, title: String, value: In) = NodeDef(cls, title, "utilities/primitive", listOf(value), listOf(out(value.type))) { listOf(any("value")) }
 
     private val values = listOf(
+        NodeDef("SeedNode", "Seed", "utilities", listOf(seed("seed")), listOf(out("INT", "seed")), about = "One seed for several nodes.") { listOf(long("seed")) },
         primitive("PrimitiveInt", "Int", In("value", "INT")), primitive("PrimitiveFloat", "Float", In("value", "FLOAT")), primitive("PrimitiveBoolean", "Boolean", In("value", "BOOLEAN")),
         primitive("PrimitiveString", "Text", text("value")), primitive("PrimitiveStringMultiline", "Text (Multiline)", text("value", multiline = true)),
         NodeDef("StringConcatenate", "Concatenate Text", "text", listOf(text("string_a", multiline = true), text("string_b", multiline = true), text("delimiter", "")), listOf(out("STRING"))) { listOf(str("string_a") + str("delimiter") + str("string_b")) },

@@ -731,7 +731,9 @@ fun layout(
         // ([controlHints]); the source was shown at first and is what the
         // user had to point out.
         // ⭐ Motion transfer too: its hint is the driving window ([DrivingLoops]), the user's call 2026-10-17.
-        val hinted = com.abrah.nightmare.SdSampler.isSwapType(n.type) || n.type == com.abrah.nightmare.npu.WanFunNode.name ||
+        val hinted = com.abrah.nightmare.SdSampler.isSwapType(n.type) ||
+            // ⭐ An Anima node shows its character, unless it is steered ([com.abrah.nightmare.AnimaControl]).
+            (com.abrah.nightmare.SdSampler.hasControlNet(n.type) && controlHints[n.id] != null) || n.type == com.abrah.nightmare.npu.WanFunNode.name ||
             n.type == com.abrah.nightmare.portrait.AnimatePortraitNode.name
         // ⭐ Two characters: both pictures in one band, each fitted in its half ([NodeBox.refSecond]).
         val pair = n.inputs["reference"]?.node?.let { a -> n.inputs[com.abrah.nightmare.SnapRef.SECOND]?.node?.let { b -> listOf(a, b) } }
@@ -775,8 +777,8 @@ fun layout(
         // was no way to see that the other exists without opening the
         // inspector. Both captions always show; an empty box reads as empty.
         val prose = type?.prose
-            // ⚠ …unless nothing it feeds can read one ([com.abrah.nightmare.HexMossKnobs]): the page has no such box either.
-            ?.filterNot { it == "negative" && com.abrah.nightmare.HexMossKnobs.negativeUnread(workflow.graph, n.id) }
+            // ⚠ …unless nothing it feeds can read one ([com.abrah.nightmare.NegativePrompt]): the page has no such box either.
+            ?.filterNot { it == "negative" && com.abrah.nightmare.NegativePrompt.unread(workflow.graph, n.id) }
             ?.takeIf { it.isNotEmpty() }
             ?.map { field -> field to n.params[field].orEmpty() }
             ?.let { fields ->
@@ -1263,6 +1265,7 @@ internal val KNOB_RESOURCES = mapOf(
     "feather" to com.abrah.nightmare.R.string.knob_feather,
     "controlnet" to com.abrah.nightmare.R.string.knob_controlnet,
     "pose_detector" to com.abrah.nightmare.R.string.cn_pose_from_photo,
+    com.abrah.nightmare.OwnBody.PARAM to com.abrah.nightmare.R.string.cn_keep_body,
     "upscaler" to com.abrah.nightmare.R.string.knob_upscaler,
     "scale" to com.abrah.nightmare.R.string.knob_scale,
     "name" to com.abrah.nightmare.R.string.knob_name,

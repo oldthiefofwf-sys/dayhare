@@ -21,7 +21,7 @@ class ComfyGraphTest {
     private val picture = Pix(8, 8, IntArray(64) { -1 })
     private val types = NODE_TYPES + (TiledRedraw.name to TiledRedraw)
     /** What the sampler reads though no screen shows it. */
-    private val unseen = setOf(SdSampler.PART_FILES, SdSampler.CONTROL_READY, "x", "y", "w", "h", "width", "height", "aspect", TiledRedraw.TILE)
+    private val unseen = setOf(SdSampler.PART_FILES, SdSampler.CONTROL_READY, SdSampler.CONTROL_END, "x", "y", "w", "h", "width", "height", "aspect", TiledRedraw.TILE)
 
     private fun check(g: Graph, what: String): com.abrah.nightmare.Node {
         for (n in g.nodes) {
@@ -89,6 +89,19 @@ class ComfyGraphTest {
         assertEquals(3.0, z.params[SdSampler.SHIFT]!!.toDouble(), 0.0)
         val t = check(graph(job(ModelCatalog.byId("anythingv5")!!) { with(image = picture, tiled = true, denoise = 0.4) }), "tiled")
         assertEquals(TiledRedraw.name, t.type)
+        // ⭐ Anima's: the engine is started with the weights for it, and a workflow's end_percent goes along.
+        val a = check(graph(job(ModelCatalog.all.first { it.family == Family.ANIMA_DIT }) { with(control = ControlJob("depth", 0.8, picture, ready = false, end = 0.4)) }), "anima")
+        assertEquals("0.4", a.params[SdSampler.CONTROL_END])
+        assertTrue(types.getValue(a.type).contextKey(a)!!.control)
+    }
+
+    /** ⭐ The quick remover is a node of its own, on no engine; RMBG 3.0 is a model on the edit sampler. */
+    @Test fun eachRemoverRunsAsItsOwnFlow() {
+        val quick = PhoneComfy.matte("/tmp/p.png", 640, 480, ComfyRemover.QUICK).byId.getValue("cut")
+        assertEquals(com.abrah.nightmare.segment.CutoutNode.name, quick.type)
+        assertNull(types.getValue(quick.type).contextKey(quick))
+        val rmbg = ModelCatalog.byId(ModelCatalog.RMBG3)!!
+        assertEquals(rmbg.id, PhoneComfy.matte("/tmp/p.png", 640, 480, ComfyRemover(rmbg.id, rmbg.label, rmbg)).byId.getValue("cut").params["model"])
     }
 
     /** ⭐⭐ Swapped parts are part of what the engine is started with, or the next render would run on the last one's. */

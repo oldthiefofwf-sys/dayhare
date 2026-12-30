@@ -1,0 +1,682 @@
+{
+ "id": "6a5bbd23-9317-4ea9-a9e9-b5d0e2f9fdfb",
+ "revision": 0,
+ "last_node_id": 18,
+ "last_link_id": 25,
+ "version": 0.4,
+ "nodes": [
+  {
+   "id": 1,
+   "type": "CheckpointLoaderSimple",
+   "mode": 0,
+   "inputs": [],
+   "outputs": [
+    {
+     "name": "MODEL",
+     "type": "MODEL",
+     "slot_index": 0,
+     "links": [
+      15
+     ]
+    },
+    {
+     "name": "CLIP",
+     "type": "CLIP",
+     "slot_index": 1,
+     "links": [
+      1,
+      6
+     ]
+    },
+    {
+     "name": "VAE",
+     "type": "VAE",
+     "slot_index": 2,
+     "links": [
+      21
+     ]
+    }
+   ],
+   "widgets_values": [
+    "ace_music_v1_flash_int8_convrot.safetensors"
+   ]
+  },
+  {
+   "id": 2,
+   "type": "PrimitiveStringMultiline",
+   "mode": 0,
+   "inputs": [],
+   "outputs": [
+    {
+     "name": "STRING",
+     "type": "STRING",
+     "slot_index": 0,
+     "links": [
+      2,
+      7
+     ]
+    }
+   ],
+   "title": "Caption",
+   "widgets_values": [
+    "A bright anime opening theme, J-pop meets rock, 172 BPM, 4/4, A major, English vocals."
+   ]
+  },
+  {
+   "id": 3,
+   "type": "PrimitiveStringMultiline",
+   "mode": 0,
+   "inputs": [],
+   "outputs": [
+    {
+     "name": "STRING",
+     "type": "STRING",
+     "slot_index": 0,
+     "links": [
+      3,
+      8
+     ]
+    }
+   ],
+   "title": "Lyrics",
+   "widgets_values": [
+    "[Verse 1]\nCursor on the screen at night\nWire by wire the nodes ignite\n\n[Chorus]\nOpen up, a sea of light\nEvery line will find its way tonight"
+   ]
+  },
+  {
+   "id": 4,
+   "type": "PrimitiveFloat",
+   "mode": 0,
+   "inputs": [],
+   "outputs": [
+    {
+     "name": "FLOAT",
+     "type": "FLOAT",
+     "slot_index": 0,
+     "links": [
+      4,
+      9
+     ]
+    }
+   ],
+   "title": "Maximum duration (seconds)",
+   "widgets_values": [
+    60
+   ]
+  },
+  {
+   "id": 5,
+   "type": "SeedNode",
+   "mode": 0,
+   "inputs": [],
+   "outputs": [
+    {
+     "name": "seed",
+     "type": "INT",
+     "slot_index": 0,
+     "links": [
+      5,
+      10,
+      19
+     ]
+    }
+   ],
+   "widgets_values": [
+    42,
+    "fixed"
+   ]
+  },
+  {
+   "id": 6,
+   "type": "AceMusicFlashGenerateABC",
+   "mode": 0,
+   "inputs": [
+    {
+     "name": "clip",
+     "type": "CLIP",
+     "link": 1
+    },
+    {
+     "name": "caption",
+     "type": "STRING",
+     "widget": {
+      "name": "caption"
+     },
+     "link": 2
+    },
+    {
+     "name": "lyrics",
+     "type": "STRING",
+     "widget": {
+      "name": "lyrics"
+     },
+     "link": 3
+    },
+    {
+     "name": "duration",
+     "type": "FLOAT",
+     "widget": {
+      "name": "duration"
+     },
+     "link": 4
+    },
+    {
+     "name": "seed",
+     "type": "INT",
+     "widget": {
+      "name": "seed"
+     },
+     "link": 5
+    }
+   ],
+   "outputs": [
+    {
+     "name": "abc",
+     "type": "STRING",
+     "slot_index": 0,
+     "links": [
+      12
+     ]
+    },
+    {
+     "name": "plan",
+     "type": "STRING",
+     "slot_index": 1,
+     "links": [
+      24
+     ]
+    }
+   ],
+   "widgets_values": [
+    "",
+    "",
+    31,
+    7,
+    "fixed",
+    8192,
+    "generate",
+    1,
+    30,
+    0.9,
+    1,
+    0,
+    0.7,
+    30,
+    0.9,
+    1.005,
+    100,
+    2
+   ]
+  },
+  {
+   "id": 7,
+   "type": "TextEncodeAceMusicFlash",
+   "mode": 0,
+   "inputs": [
+    {
+     "name": "clip",
+     "type": "CLIP",
+     "link": 6
+    },
+    {
+     "name": "caption",
+     "type": "STRING",
+     "widget": {
+      "name": "caption"
+     },
+     "link": 7
+    },
+    {
+     "name": "lyrics",
+     "type": "STRING",
+     "widget": {
+      "name": "lyrics"
+     },
+     "link": 8
+    },
+    {
+     "name": "duration",
+     "type": "FLOAT",
+     "widget": {
+      "name": "duration"
+     },
+     "link": 9
+    },
+    {
+     "name": "seed",
+     "type": "INT",
+     "widget": {
+      "name": "seed"
+     },
+     "link": 10
+    },
+    {
+     "name": "plan_mode.plan",
+     "shape": 7,
+     "type": "STRING",
+     "widget": {
+      "name": "plan_mode.plan"
+     },
+     "link": 24
+    },
+    {
+     "name": "abc",
+     "shape": 7,
+     "type": "STRING",
+     "widget": {
+      "name": "abc"
+     },
+     "link": 12
+    }
+   ],
+   "outputs": [
+    {
+     "name": "CONDITIONING",
+     "type": "CONDITIONING",
+     "slot_index": 0,
+     "links": [
+      14,
+      16
+     ]
+    },
+    {
+     "name": "seconds",
+     "type": "FLOAT",
+     "slot_index": 1,
+     "links": [
+      13
+     ]
+    }
+   ],
+   "widgets_values": [
+    "",
+    "",
+    31,
+    7,
+    "fixed",
+    false,
+    "use supplied plan",
+    "",
+    "",
+    1,
+    100,
+    0.95,
+    1.2,
+    50,
+    0.7,
+    30,
+    0.9,
+    1.005,
+    100,
+    2
+   ]
+  },
+  {
+   "id": 8,
+   "type": "EmptyAceMusicFlashLatentAudio",
+   "mode": 0,
+   "inputs": [
+    {
+     "name": "seconds",
+     "type": "FLOAT",
+     "widget": {
+      "name": "seconds"
+     },
+     "link": 13
+    }
+   ],
+   "outputs": [
+    {
+     "name": "LATENT",
+     "type": "LATENT",
+     "slot_index": 0,
+     "links": [
+      18
+     ]
+    }
+   ],
+   "widgets_values": [
+    31,
+    1
+   ]
+  },
+  {
+   "id": 9,
+   "type": "ConditioningZeroOut",
+   "mode": 0,
+   "inputs": [
+    {
+     "name": "conditioning",
+     "type": "CONDITIONING",
+     "link": 14
+    }
+   ],
+   "outputs": [
+    {
+     "name": "CONDITIONING",
+     "type": "CONDITIONING",
+     "slot_index": 0,
+     "links": [
+      17
+     ]
+    }
+   ]
+  },
+  {
+   "id": 10,
+   "type": "KSampler",
+   "mode": 0,
+   "inputs": [
+    {
+     "name": "model",
+     "type": "MODEL",
+     "link": 15
+    },
+    {
+     "name": "seed",
+     "type": "INT",
+     "widget": {
+      "name": "seed"
+     },
+     "link": 19
+    },
+    {
+     "name": "positive",
+     "type": "CONDITIONING",
+     "link": 16
+    },
+    {
+     "name": "negative",
+     "type": "CONDITIONING",
+     "link": 17
+    },
+    {
+     "name": "latent_image",
+     "type": "LATENT",
+     "link": 18
+    }
+   ],
+   "outputs": [
+    {
+     "name": "LATENT",
+     "type": "LATENT",
+     "slot_index": 0,
+     "links": [
+      20
+     ]
+    }
+   ],
+   "widgets_values": [
+    7,
+    "fixed",
+    15,
+    1,
+    "ab3",
+    "simple",
+    1
+   ]
+  },
+  {
+   "id": 11,
+   "type": "VAEDecodeAudio",
+   "mode": 0,
+   "inputs": [
+    {
+     "name": "samples",
+     "type": "LATENT",
+     "link": 20
+    },
+    {
+     "name": "vae",
+     "type": "VAE",
+     "link": 21
+    }
+   ],
+   "outputs": [
+    {
+     "name": "AUDIO",
+     "type": "AUDIO",
+     "slot_index": 0,
+     "links": [
+      23
+     ]
+    }
+   ]
+  },
+  {
+   "id": 13,
+   "type": "SaveAudioAdvanced",
+   "mode": 0,
+   "inputs": [
+    {
+     "name": "audio",
+     "type": "AUDIO",
+     "link": 23
+    }
+   ],
+   "outputs": [
+    {
+     "name": "audio",
+     "type": "AUDIO",
+     "links": null
+    }
+   ],
+   "widgets_values": [
+    "audio/ace_music_flash",
+    "mp3",
+    "V0"
+   ]
+  },
+  {
+   "id": 14,
+   "type": "MarkdownNote",
+   "mode": 0,
+   "inputs": [],
+   "outputs": [],
+   "title": "ACE Music Flash v1 — how to use this graph",
+   "widgets_values": [
+    ""
+   ]
+  },
+  {
+   "id": 15,
+   "type": "MarkdownNote",
+   "mode": 0,
+   "inputs": [],
+   "outputs": [],
+   "title": "The two big nodes — what they do, how to use them",
+   "widgets_values": [
+    ""
+   ]
+  },
+  {
+   "id": 17,
+   "type": "MarkdownNote",
+   "mode": 0,
+   "inputs": [],
+   "outputs": [],
+   "title": "Model download — ACE Music Flash",
+   "widgets_values": [
+    ""
+   ]
+  }
+ ],
+ "links": [
+  [
+   13,
+   7,
+   1,
+   8,
+   0,
+   "FLOAT"
+  ],
+  [
+   14,
+   7,
+   0,
+   9,
+   0,
+   "CONDITIONING"
+  ],
+  [
+   15,
+   1,
+   0,
+   10,
+   0,
+   "MODEL"
+  ],
+  [
+   20,
+   10,
+   0,
+   11,
+   0,
+   "LATENT"
+  ],
+  [
+   21,
+   1,
+   2,
+   11,
+   1,
+   "VAE"
+  ],
+  [
+   19,
+   5,
+   0,
+   10,
+   1,
+   "INT"
+  ],
+  [
+   16,
+   7,
+   0,
+   10,
+   2,
+   "CONDITIONING"
+  ],
+  [
+   17,
+   9,
+   0,
+   10,
+   3,
+   "CONDITIONING"
+  ],
+  [
+   18,
+   8,
+   0,
+   10,
+   4,
+   "LATENT"
+  ],
+  [
+   1,
+   1,
+   1,
+   6,
+   0,
+   "CLIP"
+  ],
+  [
+   2,
+   2,
+   0,
+   6,
+   1,
+   "STRING"
+  ],
+  [
+   3,
+   3,
+   0,
+   6,
+   2,
+   "STRING"
+  ],
+  [
+   4,
+   4,
+   0,
+   6,
+   3,
+   "FLOAT"
+  ],
+  [
+   5,
+   5,
+   0,
+   6,
+   4,
+   "INT"
+  ],
+  [
+   6,
+   1,
+   1,
+   7,
+   0,
+   "CLIP"
+  ],
+  [
+   7,
+   2,
+   0,
+   7,
+   1,
+   "STRING"
+  ],
+  [
+   8,
+   3,
+   0,
+   7,
+   2,
+   "STRING"
+  ],
+  [
+   9,
+   4,
+   0,
+   7,
+   3,
+   "FLOAT"
+  ],
+  [
+   10,
+   5,
+   0,
+   7,
+   4,
+   "INT"
+  ],
+  [
+   24,
+   6,
+   1,
+   7,
+   5,
+   "STRING"
+  ],
+  [
+   12,
+   6,
+   0,
+   7,
+   6,
+   "STRING"
+  ],
+  [
+   23,
+   11,
+   0,
+   13,
+   0,
+   "AUDIO"
+  ]
+ ]
+}

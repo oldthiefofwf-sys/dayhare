@@ -183,6 +183,18 @@ object CustomModels {
         }
     }
 
+    /**
+     * ⭐ The steps that LoRA was made for. ⚠ The 4-step model's has the 8-step one's old NAME: an import beside it alone ran a 4-step LoRA
+     * at 8 steps. Its length tells them apart.
+     */
+    internal fun mossSpeedSteps(dir: File): Int {
+        val name = mossSpeedLora(dir) ?: return 8
+        val donor = runCatching { File(dir, PARTS_FROM_FILE).readText().trim() }.getOrNull()?.takeIf { isValidName(it) }
+        val file = SharedFiles.resolve(dir, name) ?: donor?.let { File(File(dir.parentFile, it), name) } ?: return 8
+        val four = ModelCatalog.byId(MossModes.FOUR)
+        return if (name == ModelCatalog.MOSS_LORA && four != null && file.length() == four.files.firstOrNull { it.name == name }?.bytes) four.steps else 8
+    }
+
     fun mossSpeedOn(dir: File): Boolean = mossSpeedAvailable(dir) && !File(dir, MOSS_NO_SPEED_MARK).isFile
 
     fun setMossSpeed(dir: File, on: Boolean) {
@@ -310,6 +322,8 @@ object CustomModels {
      */
     fun scan(context: Context): List<ModelSpec> {
         runCatching { recoverReplaced(context) }
+        runCatching { clearRemoved(context) }.onFailure { Log.w(TAG, "a removed model's folder stays: ${it.message}") }
+        runCatching { freeTakenNames(ModelCatalog.root(context)) }
         val builtIn = ModelCatalog.builtIn.map { it.id }.toSet()
         // ⚠ Without case, as the storage matches folder names (audit A02-2).
         val builtInLower = builtIn.mapTo(HashSet()) { it.lowercase() }
@@ -341,7 +355,7 @@ object CustomModels {
 
     /**
      * ⭐⭐ Local Dream's own models in its public folder ([LocalDreamModels]): its imports (by its
-     * markers — never a guess, never a marker written) and its SDXL built-ins this catalogue lacks.
+     * markers — never a guess, never a marker written). Its SDXL built-ins are this catalogue's own ([LocalDreamModels.SDXL_BUILT_INS]).
      * Each carries its folder as [ModelSpec.home]. ⚠ An id this app already has (a built-in, or
      * one of our imports) is skipped: ours wins, and a catalogue id resolves to Local Dream's copy
      * through [ModelSpec.dir] anyway. ⚠ An SD 1.5 CPU (MNN) model is skipped ([isCpuOnly]): this app runs
@@ -350,14 +364,13 @@ object CustomModels {
     private fun localDream(taken: Set<String>): List<ModelSpec> {
         if (!LocalDreamModels.available()) return emptyList()
         return LocalDreamModels.root().listFiles().orEmpty()
-            .filter { it.isDirectory && it.name !in taken && !it.name.startsWith("_") }
+            .filter { it.isDirectory && it.name !in taken && it.name !in LocalDreamModels.SDXL_BUILT_INS && !it.name.startsWith("_") }
             .filterNot { isCpuOnly(it) }
             .mapNotNull { dir ->
-                val family = LocalDreamModels.SDXL_BUILT_INS[dir.name]?.let { Family.SDXL }
-                    ?: UPSTREAM_MARKS.firstOrNull { (name, _) -> File(dir, name).isFile }?.second
+                val family = UPSTREAM_MARKS.firstOrNull { (name, _) -> File(dir, name).isFile }?.second
                     ?: return@mapNotNull null
                 val cfg = Config.read(dir)
-                val label = LocalDreamModels.SDXL_BUILT_INS[dir.name] ?: cfg.label ?: dir.name
+                val label = cfg.label ?: dir.name
                 longIf(dir, customSpec(dir, cfg, swapIf(dir, family)))
                     .copy(label = label, home = dir.absolutePath)
             }
@@ -517,8 +530,6 @@ object CustomModels {
         Family.WAN -> Defaults("lcm", 4, 1.0)
         // Anima's official turbo: CFG 1, 8–12 steps; the QNN packages' 10.
         Family.ANIMA_DIT -> Defaults("euler", 10, 1.0)
-        // Iris 3B Turbo: 4 steps at cfg 1, its model card's (`docs/IRIS.md`).
-        Family.IRIS -> Defaults("euler", 4, 1.0)
         // MOSS-Image with its 8-step LoRA: 8 steps, no CFG (lodestones' card).
         Family.MOSS -> Defaults("euler", 8, 1.0)
         // Ideogram 4 with its TurboTime LoRA: 8 steps, no CFG (ostris' card, the measured run).
@@ -540,7 +551,7 @@ object CustomModels {
     private fun dirDefaults(dir: File, family: Family): Defaults = when {
         family == Family.ANIMA_DIT && File(dir, ANIMA29_MARK).isFile -> Defaults("euler", 28, 4.0)
         // ⭐ The speed-up on ([mossSpeedOn]): the built-in's recipe.
-        family == Family.MOSS && mossSpeedOn(dir) -> Defaults("euler", 8, 1.0)
+        family == Family.MOSS && mossSpeedOn(dir) -> Defaults("euler", mossSpeedSteps(dir), 1.0)
         // ⭐ An imported MOSS runs without the built-in's LoRA: a base fine-tune unless its name says few-step
         // (25 steps at CFG 3, Moody Moss Mix's card and the DeBand quality variants').
         family == Family.MOSS && File(dir, MOSS_MARK).isFile && !mossIsFewStep(dir) ->
@@ -560,7 +571,7 @@ object CustomModels {
     private fun customSpec(
         dir: File, cfg: Config, family: Family, klein9b: Boolean, weights: String,
     ): ModelSpec = ModelSpec(
-        startRes = if (klein9b) Res(768, 768) else null,
+        startRes = if (klein9b) Res(768, 768) else if (family == Family.H3IMAGE) ModelCatalog.H3_IMAGE_START else null,
         // ⚠ Qwen and Krea 2 read their own directory only (backend 013/014);
         // a 9B's encoder is not the family's shared one.
         ownDitParts = klein9b || family == Family.QWEN21 || family == Family.KREA2 || family == Family.ANIMA_DIT ||
@@ -611,8 +622,6 @@ object CustomModels {
             Family.KREA2 -> ModelCatalog.KREA2
             // ⚠ Krea 2's launch on purpose: "own files, no edit" (ModelCatalog's entry).
             Family.ANIMA_DIT -> ModelCatalog.KREA2
-            // ⚠ Unreachable: nothing imports an Iris checkpoint (only the catalogue builds it).
-            Family.IRIS -> ModelCatalog.IRIS
             // ⭐ An imported MOSS-Image ([MOSS_MARK]): the built-in's launch (the engine reads MOSS off the weights).
             Family.MOSS -> ModelCatalog.KREA2
             // ⚠ Unreachable, as MOSS: only the catalogue builds Ideogram 4.
@@ -635,8 +644,6 @@ object CustomModels {
                 Family.SDXL, Family.SDXL_SWAP -> ModelCatalog.SDXL_NPU_RES
                 Family.ANIMA -> ModelCatalog.ANIMA_NPU_RES
                 Family.FLUX2, Family.ZIMAGE, Family.QWEN21, Family.KREA2, Family.ANIMA_DIT, Family.WAN, Family.MOSS, Family.IDEOGRAM, Family.FLUX3, Family.FLUX1, Family.FIBO2, Family.H3IMAGE -> ModelCatalog.DIT_RES
-                // ⚠ Unreachable, as for `backendType`; the catalogue entry carries [ModelCatalog.IRIS_SIZES].
-                Family.IRIS -> ModelCatalog.IRIS_SIZES.first()
             },
         ),
         requiredFiles = when (family) {
@@ -648,8 +655,6 @@ object CustomModels {
             // ⚠ The weights by the name actually on disk — a `.gguf` import
             // has no `dit.safetensors`, and would read as incomplete forever.
             Family.FLUX2, Family.ZIMAGE, Family.KREA2, Family.ANIMA_DIT -> listOf(weights) + DIT_PARTS
-            // ⚠ No VAE: Iris renders pixels (backend 035).
-            Family.IRIS -> listOf(weights, "llm.gguf", "tokenizer.json")
             // ⭐ No LoRA here: the speed-up's is the DONOR's file ([mossSpeedOn]), never copied.
             Family.MOSS -> listOf(weights) + DIT_PARTS
             Family.IDEOGRAM -> listOf(weights) + DIT_PARTS + ModelCatalog.IDEOGRAM_LORA
@@ -678,8 +683,6 @@ object CustomModels {
             Family.KREA2 -> false
             // ⚠ The same launch as Krea 2 (all=disk); 3.1 GB of parts fit anyway.
             Family.ANIMA_DIT -> false
-            // ⚠ The same launch as Krea 2 (all=disk).
-            Family.IRIS -> false
             // ⚠ The same launch as Krea 2 (all=disk), as measured.
             Family.MOSS -> false
             // ⚠ The same launch as Krea 2 (all=disk), as measured.
@@ -968,6 +971,64 @@ object CustomModels {
     }
 
     /**
+     * ⭐ Models this app no longer has, each with the files other models read from it ([ModelSpec.lentBy]). Their folders are GBs that no row
+     * could delete. ⚠ The files as the catalogue listed them: the model is in it no more, so nobody else knows whose they were.
+     */
+    private val REMOVED = mapOf(
+        "iris_3b_turbo" to listOf(
+            RemoteFile("https://huggingface.co/bartowski/Qwen_Qwen3-VL-4B-Instruct-GGUF/resolve/main/Qwen_Qwen3-VL-4B-Instruct-Q4_0.gguf", "llm.gguf", 2_375_774_112L),
+            RemoteFile("https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct/resolve/main/tokenizer.json", "tokenizer.json", 7_032_403L),
+        ),
+    )
+
+    /**
+     * ⭐ Every catalogue model with a folder here that has no copy of [f] of its own and finds none elsewhere gets a reference to [dir]'s, which
+     * [SharedFiles.handOver] then follows. ⚠ Download writes none, the lending is read from the catalogue: a removed Iris took its text encoder
+     * from Krea 2, Klein, Fibo 2 and MiniMax H3 with it.
+     */
+    private fun referReaders(root: File, dir: File, f: RemoteFile) {
+        val src = File(dir, f.name).takeIf { it.length() == f.bytes } ?: return
+        for (m in ModelCatalog.all + ModelCatalog.video) {
+            val theirs = File(root, m.id)
+            if (m.isCustom || !theirs.isDirectory) continue
+            val want = m.filesHere(theirs).firstOrNull { it.name == f.name && it.url == f.url && it.bytes == f.bytes } ?: continue
+            if (SharedFiles.resolve(theirs, want.name)?.length() == want.bytes || m.lenderOf(theirs, want) != null) continue
+            SharedFiles.writeRef(theirs, want.name, src)
+        }
+    }
+
+    /**
+     * ⭐ An import whose name a built-in of 1.6.492 took gets a free one (`_2`): under the old one it left the list, and the built-in's Download and
+     * Delete acted on it. ⚠ Known by the `SDXL` marker, which a zip import keeps and a download never unpacks ([ModelSpec.wanted]). An SD 1.5
+     * import and a download hold the same files, so those are left alone. ⚠ The first ten SDXL are older: no import could take their names.
+     */
+    private fun freeTakenNames(root: File) {
+        val new = (ModelCatalog.sdxlModels.drop(10) + ModelCatalog.plainSdxlModels).mapTo(HashSet()) { it.id }
+        for (dir in root.listFiles().orEmpty().filter { it.name.lowercase() in new && it.name !in replacing && File(it, "SDXL").isFile }) {
+            val name = nameFromFile(dir.name, root.list().orEmpty().toSet() + ModelCatalog.builtIn.map { it.id })
+            Log.i(TAG, "'${dir.name}' is now a built-in's name; the import becomes '$name' (${dir.renameTo(File(root, name))})")
+        }
+    }
+
+    /**
+     * ⭐ A [REMOVED] model's folder goes, but for the parts another model reads ([SharedFiles.handOver], as Delete does it).
+     * ⚠ Only one that no family matches: an import of the same name is somebody's own model. A part that cannot be handed
+     * over throws, and the folder stays for the next scan.
+     */
+    internal fun clearRemoved(context: Context) {
+        val root = ModelCatalog.root(context)
+        for ((id, lent) in REMOVED) {
+            val dir = File(root, id)
+            if (!dir.isDirectory || specFor(dir) != null) continue
+            lent.forEach { referReaders(root, dir, it) }
+            val kept = SharedFiles.handOver(root, dir)
+            val whole = dir.deleteRecursively()
+            SharedFiles.dropLaunchDirs(context, dir.name)
+            Log.i(TAG, "cleared ${dir.name}, a model this app no longer has (whole: $whole, kept for others: ${kept.joinToString { it.name }})")
+        }
+    }
+
+    /**
      * ⭐ A folder left aside by an app killed mid-import: put back when the import it made way for is not whole, else deleted.
      * ⭐ …and a NEW import killed half way goes: no row in Models could delete it, and its name was counted as taken.
      * ⚠ A whole model loses the mark: with it, its next replace deleted it before the new file was read.
@@ -1049,6 +1110,7 @@ object CustomModels {
         // spent to learn something the first kilobyte could have said.
         onProgress(ModelInstaller.Progress("checking the file", 0, 0))
         val head = ditHeader(open)
+        if (isVideoModel(head.json)) throw IOException(videoModelText(context))
         if (isTextEncoder(head.json)) throw IOException(context.getString(R.string.import_is_text_encoder))
         val variant = checkDit(head, expect = family)
         // ⚠⚠ …and what only the file's small settings tensors say, before the engine, the parts (Qwen's are 6.6 GB) and the copy: a 4-bit
@@ -1379,11 +1441,11 @@ object CustomModels {
         onProgress: (ModelInstaller.Progress) -> Unit,
         isCancelled: () -> Boolean,
     ) {
-        runPartsPlan(ditPartsPlan(context, variant, modelDir), modelDir, onProgress, isCancelled)
+        runPartsPlan(context, ditPartsPlan(context, variant, modelDir), modelDir, onProgress, isCancelled)
     }
 
     private fun runPartsPlan(
-        plan: List<PartStep>, modelDir: File,
+        context: Context, plan: List<PartStep>, modelDir: File,
         onProgress: (ModelInstaller.Progress) -> Unit, isCancelled: () -> Boolean,
     ) {
         if (plan.isEmpty()) return
@@ -1414,9 +1476,11 @@ object CustomModels {
                 before += f.bytes
                 continue
             } else {
-                ModelInstaller.fetch(f.url, step.dest, f.bytes, "downloading the shared parts", { p ->
-                    onProgress(ModelInstaller.Progress(p.phase, before + p.done, total))
-                }, isCancelled)
+                DownloadJob.alongside(context) {
+                    ModelInstaller.fetch(f.url, step.dest, f.bytes, "downloading the shared parts", { p ->
+                        onProgress(ModelInstaller.Progress(p.phase, before + p.done, total))
+                    }, isCancelled)
+                }
             }
             if (step.dest.length() != f.bytes) {
                 throw IOException("${f.name}: got ${step.dest.length()} bytes, expected ${f.bytes}")
@@ -1431,8 +1495,7 @@ object CustomModels {
 
     /** ⭐ Which import [dir] is, for its parts: [DitVariant.defaultFor] but for a Klein 9B; null for a family that is not a DiT. */
     private fun variantOf(spec: ModelSpec, dir: File): DitVariant? = when {
-        !spec.isCustom || !spec.isDit || spec.home != null || spec.family == Family.WAN || spec.family == Family.IDEOGRAM ||
-            spec.family == Family.IRIS -> null
+        !spec.isCustom || !spec.isDit || spec.home != null || spec.family == Family.WAN || spec.family == Family.IDEOGRAM -> null
         File(dir, KLEIN9B_MARK).isFile -> DitVariant.KLEIN_9B
         else -> DitVariant.defaultFor(spec.family)
     }
@@ -1462,7 +1525,7 @@ object CustomModels {
     ) {
         val plan = repairPlan(context, spec) ?: throw IOException("${spec.label}: nothing to download for what is missing")
         if (!DitEngine.isInstalled(context)) DitEngine.install(context, onProgress, isCancelled)
-        runPartsPlan(plan, spec.ownDir(context), onProgress, isCancelled)
+        runPartsPlan(context, plan, spec.ownDir(context), onProgress, isCancelled)
         scan(context)
         val still = (ModelCatalog.byId(spec.id) ?: spec).missing(context)
         if (still.isNotEmpty()) throw IOException("still missing: ${still.joinToString()}")
@@ -1679,6 +1742,29 @@ object CustomModels {
             ")\\.weight\"",
     )
 
+    /**
+     * ⭐ A video model (GitHub #229: a Wan file met the family question, whose every answer is a picture family, and died at
+     * Run), by names read off real files on 2026-12-27: Wan 1.3B, 5B and 14B (Wan's own names and Diffusers'), HunyuanVideo
+     * (it holds FLUX.2's four names and read as Klein), LTX Video, and MiniMax H3's film model.
+     * ⚠ HunyuanImage has HunyuanVideo's names too, and `byt5_in.`: a picture model, not named here.
+     */
+    fun isVideoModel(header: String): Boolean {
+        val names = tensorTable(header)
+        fun all(vararg keys: String) = keys.all(names::contains)
+        return all("patch_embedding.", "head.modulation", "time_projection.") || all("patch_embedding.", "condition_embedder.time_proj") ||
+            (all("double_blocks.", "img_in.proj.", "individual_token_refiner.") && "byt5_in." !in names) ||
+            all("patchify_proj.", "adaln_single.") || all("video_patch_proj.", "audio_patch_proj.")
+    }
+
+    /** ⭐ What a video model's import says: that it cannot be added, and the video models this phone can have. */
+    fun videoModelText(context: Context, caps: DeviceProbe.Caps = DeviceProbe.caps()): String {
+        val own = with(ModelCatalog) { listOf(WAN22, WAN22_A14B_I2V, WAN22_FUN, MINIMAX_H3) }
+            .filter { !caps.known || it.buildFor(caps) != null }.map { it.label } +
+            listOfNotNull(context.getString(R.string.video_model_neodragon).takeIf { !com.abrah.nightmare.npu.VideoGate.hidden && !com.abrah.nightmare.npu.VideoGate.belowFloor(caps) })
+        return if (own.isEmpty()) context.getString(R.string.import_is_video_none)
+        else context.getString(R.string.import_is_video, own.joinToString(", "))
+    }
+
     internal fun chromaProblem(header: String): String? =
         if (!isChroma(header)) null else "this looks like a Chroma checkpoint, which Dayhare cannot run yet"
 
@@ -1779,6 +1865,7 @@ object CustomModels {
         is ImportKind.NeedsConverting -> "${kind.what}, which needs converting first"
         is ImportKind.Chroma -> "a Chroma checkpoint, which the app cannot run"
         is ImportKind.TextEncoder -> "a text encoder, not a picture model"
+        is ImportKind.Video -> "a video model, which cannot be added"
         is ImportKind.Music -> "a music model"
         is ImportKind.Unknown -> "a file of an unknown kind"
     }
@@ -1803,6 +1890,8 @@ object CustomModels {
         object Chroma : ImportKind
         /** ⭐ A text encoder, or its vision reader ([isTextEncoder]): refused at once. */
         object TextEncoder : ImportKind
+        /** ⭐ A video model ([isVideoModel]): refused at once, with the ones the app has ([videoModelText]). */
+        object Video : ImportKind
         /** ⭐ A music GGUF (an ACE-Step DiT or YuE2, by its own header): the Music tab's ([com.abrah.nightmare.music.MusicImports]). */
         object Music : ImportKind
         object Unknown : ImportKind
@@ -1871,6 +1960,7 @@ object CustomModels {
         wrong.firstOrNull { it.first in json }?.let { return ImportKind.NeedsConverting(it.second) }
         if (EMBEDDING_KEYS.any { "\"$it\"" in json } && whole < 4096) return ImportKind.Embedding
         if (isChroma(json)) return ImportKind.Chroma
+        if (isVideoModel(json)) return ImportKind.Video
         if (isTextEncoder(json)) return ImportKind.TextEncoder
         return ImportKind.Checkpoint(ditFamilyOf(json))
     }

@@ -44,7 +44,7 @@ class DitRefLogTest {
         exec().run(g, onLog = { _, text -> said += text })
 
     private fun photoFile(): String {
-        val f = tmp.newFile("photo.png")
+        val f = java.io.File(tmp.root, "photo.png")
         f.writeBytes(ditSolidPng(64, 64, 0xFF3366AA.toInt()))
         return f.absolutePath
     }
@@ -93,6 +93,22 @@ class DitRefLogTest {
         assertEquals("euler_karras", host.scheduler)
     }
 
+    /** ⭐ TG-078: a picture ended early says so, and the next Run with the same settings draws the whole one. */
+    @Test
+    fun aPictureEndedEarlyIsNotServedAgain() = runBlocking {
+        val ex = exec()
+        val g = graph(SdSampler.ZIMAGE.name)
+        host.finished = 2 to 4
+        ex.run(g, onLog = { _, text -> said += text })
+        val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+        assertTrue("$said", app.getString(R.string.run_finished_early, 2, 4) in said)
+        host.finished = null
+        ex.run(g)
+        assertEquals("the early picture came back from the cache", 2, host.renders)
+        ex.run(g)
+        assertEquals("the control: a whole one is kept", 2, host.renders)
+    }
+
     /** ⭐ Images 2 to 4 (2026-10-21): `reference`, `reference_3`, `reference_4`, sent to the host in that order. */
     @Test
     fun threeReferencesReachTheHostInOrder() = runBlocking {
@@ -110,6 +126,34 @@ class DitRefLogTest {
                 .also { android.graphics.BitmapFactory.decodeByteArray(b, 0, b.size, it) }.outWidth
         }
         assertEquals(listOf(16, 24, 32), widths)
+    }
+
+    /** ⭐ GitHub #226: on the 8s chips Qwen Image 2.1 Turbo works from a prompt alone, whatever wired the picture (a saved flow, the API, the agent). */
+    @Test
+    fun qwenTurboOnAnSChipRefusesAnyPicture() = runBlocking {
+        val turbo = mapOf("model" to "qwen_image_2_1_turbo")
+        val s8 = DeviceProbe.Caps(73, 4, true, "SM8635", ramBytes = 11L shl 30)
+        try {
+            DeviceProbe.measuredForTest(s8)
+            val plain = run(graph(SdSampler.QWEN21.name, extra = turbo))
+            assertTrue("from a prompt: ${plain.error}", plain.error == null)
+            for (g in listOf(
+                graph(SdSampler.QWEN21.name, photo = photoFile(), extra = turbo),
+                graph(SdSampler.QWEN21.name, reference = photoFile(), extra = turbo),
+                graph(SdSampler.QWEN21_INPAINT.name, photo = photoFile(), extra = turbo),
+            )) {
+                host.prompt = null
+                val r = run(g)
+                assertTrue("${r.error}", "works from a prompt alone on the 8s Gen 3" in r.error.orEmpty())
+                assertEquals("nothing reached the engine", null, host.prompt)
+            }
+            // ⚠ The control: an 8 Gen 2 reads the picture as before.
+            DeviceProbe.measuredForTest(s8.copy(vtcmMb = 8, soc = "SM8550"))
+            val gen2 = run(graph(SdSampler.QWEN21.name, photo = photoFile(), extra = turbo))
+            assertTrue("${gen2.error}", gen2.error == null)
+        } finally {
+            DeviceProbe.measuredForTest(null)
+        }
     }
 
     /**
@@ -388,7 +432,7 @@ class FiboInpaintTest {
     }
 }
 
-private class WholeRenderHost : OpHost {
+internal class WholeRenderHost : OpHost {
     /** The last scheduler a whole render was sent. */
     var scheduler: String? = null
 
@@ -404,6 +448,11 @@ private class WholeRenderHost : OpHost {
 
     /** The last whole render's picture. */
     var image: ByteArray? = null
+    var control: DepthControl? = null
+
+    /** The step the whole renders end after, of how many ([FinishNow]), and how many were made. */
+    var finished: Pair<Int, Int>? = null
+    var renders = 0
 
     override suspend fun residentHandles(): Set<String> = emptySet()
 
@@ -414,14 +463,16 @@ private class WholeRenderHost : OpHost {
         loras: List<Pair<String, Double>>,
         onProgress: (Ops.Progress) -> Unit,
         scheduler: String?,
+        control: DepthControl?,
     ): Ops.Result<Ops.Decoded> {
         this.scheduler = scheduler
+        this.control = control
         this.prompt = prompt
         this.refs = referencePngs
         this.mask = maskPng
         this.denoise = denoise
         this.image = imagePng
-        return Ops.Result.Ok(Ops.Decoded(ditSolidPng(width, height, 0xFF112233.toInt()), "sha", 1L, 2L))
+        return Ops.Result.Ok(Ops.Decoded(ditSolidPng(width, height, 0xFF112233.toInt()), "sha", 1L, 2L, finished = finished.also { renders++ }))
     }
 
     override suspend fun latentBlend(a: String, b: String, maskPng: ByteArray) =
@@ -450,7 +501,7 @@ private class WholeRenderHost : OpHost {
         Ops.Result.Err(501, "no")
 }
 
-private fun ditSolidPng(w: Int, h: Int, color: Int): ByteArray {
+internal fun ditSolidPng(w: Int, h: Int, color: Int): ByteArray {
     val bmp = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
     bmp.eraseColor(color)
     val out = java.io.ByteArrayOutputStream()

@@ -93,6 +93,21 @@ class ComfyShotsTest {
         shot("comfy-ksampler-zh")
     }
 
+    /** ⭐ ACE-Music V1 Flash: five settings, not ComfyUI's twenty-three, and the credit its licence asks for. */
+    @Test
+    @org.robolectric.annotation.Config(qualifiers = "zh-w400dp-h870dp-xxhdpi")
+    fun aFlashSongsSettingsInChinese() {
+        val node = comfyFlashWorkflow().graph.nodes.first { it.type == ComfyCanvas.PREFIX + com.abrah.nightmare.api.comfy.ComfyClips.FLASH_PROMPT }
+        rule.setContent { NightmareTheme(darkTheme = false, accent = Prefs.Accent.DAYHARE) { Surface(Modifier.fillMaxSize()) {
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp)) { ComfyKnobs(node, ComfyCanvas.of(node.type)!!, { _, _, _ -> }, null) }
+        } } }
+        rule.waitForIdle()
+        for (s in listOf("风格描述", "歌词", "先写乐谱")) rule.onAllNodes(hasText(s, substring = true)).onFirst().assertExists()
+        rule.onAllNodes(hasText("ACE Music", substring = true)).onFirst().assertExists()
+        rule.onAllNodes(hasText("top_k", substring = true)).fetchSemanticsNodes().let { assertTrue(it.isEmpty()) }
+        shot("comfy-flash-zh")
+    }
+
     /** ⚠ The settings stay where they are when the picture comes under them. */
     @Test
     fun aPictureDoesNotMoveTheSettings() {

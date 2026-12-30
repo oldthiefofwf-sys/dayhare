@@ -292,6 +292,12 @@ private fun parseWorkflow(json: String): LoadedWorkflow {
     )
 }
 
+/** ⭐ Node types this app no longer has, and the model each one ran: a flow that names one opens, and says so ([removedModel]). */
+internal val REMOVED_TYPES = mapOf("iris.sample" to "Iris 3B Turbo")
+
+/** ⚠ Pure: the model a flow was made with that is no longer in the app, or null. */
+internal fun removedModel(nodes: List<Node>): String? = nodes.firstNotNullOfOrNull { REMOVED_TYPES[it.type] }
+
 /**
  * ⚠ Pure: a format-1 graph that the deleted migrations (1.6.346, `docs/ALPHA.md` §1) would have changed: a built-in
  * type that is gone (a plugin's `pack:Type` is always kept), or one of the shapes they rewrote on a type that stays:
@@ -303,7 +309,7 @@ internal fun formatOneNeedsMigration(nodes: List<Node>): String? {
     val wanIds = nodes.filter { it.type == wan }.map { it.id }.toSet()
     return nodes.firstNotNullOfOrNull { n ->
         when {
-            ':' !in n.type && n.type !in com.abrah.nightmare.NODE_TYPES -> "a removed node, ${n.type}"
+            ':' !in n.type && n.type !in com.abrah.nightmare.NODE_TYPES && n.type !in REMOVED_TYPES -> "a removed node, ${n.type}"
             n.type == com.abrah.nightmare.MediaOutputNode.name && ("image" in n.inputs || "video" in n.inputs) -> "an old output node"
             n.type in com.abrah.nightmare.INPAINT_TYPES && "mask" in n.inputs -> "an old inpaint mask wire"
             n.type == wan && "width" !in n.params && ("size" in n.params || "shape" in n.params) -> "an old video size"
@@ -401,19 +407,31 @@ class WorkflowStore(private val dir: File) {
         // caller conflates saves now, but a temp file named after its content's
         // destination is a trap regardless of who calls it.
         val tmp = File(dir, "$name.json.${Thread.currentThread().id}.${System.nanoTime()}.tmp")
-        tmp.writeText(workflow.toJson(types, view))
-        val dest = file(name)
-        // ⚠⚠ ONE atomic replace, no `dest.delete()` first: that left a window in which the autosave did not
-        // exist at all, and a process death inside it lost the canvas the temp file was there to protect.
         try {
-            java.nio.file.Files.move(
-                tmp.toPath(), dest.toPath(),
-                java.nio.file.StandardCopyOption.ATOMIC_MOVE, java.nio.file.StandardCopyOption.REPLACE_EXISTING,
-            )
-        } catch (e: java.io.IOException) {
-            tmp.copyTo(dest, overwrite = true)
+            tmp.writeText(workflow.toJson(types, view))
+            // ⚠⚠ ONE atomic replace, no `dest.delete()` first: that left a window in which the autosave did not
+            // exist at all, and a process death inside it lost the canvas the temp file was there to protect.
+            // ⚠ A replace that is refused is tried again, then the save FAILS and the old file stays whole. It fell back to a
+            // copy over it, which is a delete and a write: the same window (Windows refuses while anybody reads the file).
+            for (wait in REPLACE_WAITS_MS) {
+                try {
+                    return replace(tmp, file(name))
+                } catch (e: java.io.IOException) {
+                    Thread.sleep(wait)
+                }
+            }
+            replace(tmp, file(name))
+        } finally {
             tmp.delete()
         }
+    }
+
+    /** ⚠ A var for a test only: a replace the disk refuses. */
+    internal var replace: (File, File) -> Unit = { from, to ->
+        java.nio.file.Files.move(
+            from.toPath(), to.toPath(),
+            java.nio.file.StandardCopyOption.ATOMIC_MOVE, java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+        )
     }
 
     /**
@@ -525,6 +543,8 @@ class WorkflowStore(private val dir: File) {
     }
 }
 
+/** ⚠ Short: a save can run as the app goes to the background. */
+private val REPLACE_WAITS_MS = longArrayOf(10, 20, 40, 80)
 /** ⭐ `t2i_01`, `flow_02`: a name for a flow opened from [recipe] that none of [saved] has. The save dialog's and the Local API's. */
 internal fun freeFlowName(recipe: String?, saved: List<String>): String {
     val base = recipe ?: "flow"

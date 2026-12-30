@@ -29,7 +29,7 @@ class PromptSourcesTest {
     private val gib = 1L shl 30
     private val v79 = Env(twoSessions = true, ramBytes = 11L * gib)     // a 12 GB S25
     private val v79big = Env(twoSessions = true, ramBytes = 15L * gib)  // a 16 GB phone
-    private val v73 = Env(twoSessions = false, ramBytes = 15L * gib)    // one session
+    private val v73 = Env(twoSessions = false, ramBytes = 15L * gib, oneSession = true)    // one session
     private val cpu = Env(twoSessions = false, ramBytes = 11L * gib)    // v69 or no Snapdragon
 
     private val shipped = Source(Kind.SHIPPED, File("/m/qwen3vl4b/model.gguf"), 2_369_548_000L, File("/m/qwen3vl4b/mmproj.gguf"), 453_974_368L)
@@ -45,7 +45,7 @@ class PromptSourcesTest {
     @Test
     fun everyEncoderIsTheCataloguesOwnFile() {
         fun ids(f: com.abrah.nightmare.RemoteFile) = ModelCatalog.listers(f).map { it.id }.toSet()
-        assertTrue(ids(PromptSources.VL4B).containsAll(setOf("krea2_turbo", "iris_3b_turbo", "flux3_klein", "fibo2_edit_turbo", "minimax_h3_fast")))
+        assertTrue(ids(PromptSources.VL4B).containsAll(setOf("krea2_turbo", "flux3_klein", "fibo2_edit_turbo", "minimax_h3_fast")))
         assertTrue(ids(PromptSources.VL4B_VISION).containsAll(setOf("fibo2_edit_turbo", "fibo2_dev", "rmbg3", "minimax_h3_ref")))
         assertTrue("qwen_image_2_1" in ids(PromptSources.VL8B))
         assertTrue("qwen_image_2_1" in ids(PromptSources.VL8B_VISION))
@@ -101,7 +101,7 @@ class PromptSourcesTest {
         val moss = phone(false, PromptSources.QWEN35_9B to "moss_image")
         assertNull(PromptSources.pick(moss, true, v79big))
         assertEquals(Kind.QWEN35_9B, PromptSources.pick(moss, false, v79)?.kind)
-        // ⚠ Off the CPU-only routes (v69, no Snapdragon) and one-session v73 until measured.
+        // ⚠ Off the CPU-only routes (v69, no Snapdragon); on one-session v73 never by itself.
         assertNull(PromptSources.pick(moss, false, cpu))
         assertNull(PromptSources.pick(moss, false, v73))
         // ⚠ …and passed over once it did not load here.
@@ -189,13 +189,48 @@ class PromptSourcesTest {
         assertNull(PromptSources.copyIn(root, PromptSources.VL4B))
     }
 
+    /** ⭐ TG-079: an imported Klein 9B holds the catalogue's encoder, and only that very file counts. */
+    @Test
+    fun anImportsEncoderIsUsedWhenItIsThePublishedFile() {
+        val root = root()
+        val import = ModelCatalog.byId("flux2_klein_9b")!!.copy(id = "my_klein", label = "My Klein", isCustom = true)
+        val llm = File(root, "my_klein/llm.gguf")
+        sparseFile(llm, PromptSources.QWEN3_8B.bytes)
+        val published = PromptSources.ENDS.getValue(PromptSources.QWEN3_8B)
+        fun copy(ends: String?) = PromptSources.copyIn(root, PromptSources.QWEN3_8B, listOf(import)) { ends }
+        val c = copy(published)!!
+        assertEquals(llm, c.file)
+        assertEquals("named by the import", "My Klein", c.from)
+        // ⚠ The person's own file of that name and size: read for real, its ends are not the published ones.
+        assertNull(PromptSources.copyIn(root, PromptSources.QWEN3_8B, listOf(import)))
+        assertNull("unreadable", copy(null))
+        assertNull("another file's ends", copy(PromptSources.ENDS.getValue(PromptSources.VL8B)))
+        // The built-in's own copy names it first.
+        sparseFile(File(root, "flux2_klein_9b/llm.gguf"), PromptSources.QWEN3_8B.bytes)
+        assertEquals(ModelCatalog.byId("flux2_klein_9b")!!.label, copy(published)!!.from)
+        // A reference in the import's folder is followed, as in any other.
+        File(root, "my_klein2").mkdirs()
+        SharedFiles.writeRef(File(root, "my_klein2"), "llm.gguf", llm)
+        File(root, "flux2_klein_9b").deleteRecursively()
+        assertEquals(llm, PromptSources.copyIn(root, PromptSources.QWEN3_8B, listOf(import.copy(id = "my_klein2"))) { published }!!.file)
+        assertNull("one byte short", run { sparseFile(llm, PromptSources.QWEN3_8B.bytes - 1); copy(published) })
+    }
+
+    @Test
+    fun everyEncoderHasItsPublishedEnds() {
+        val files = PromptSources.ENCODERS.flatMap { listOfNotNull(it.llm, it.vision) }
+        assertEquals(files.toSet(), PromptSources.ENDS.keys)
+        assertEquals("no two the same", files.size, PromptSources.ENDS.values.toSet().size)
+        assertTrue(PromptSources.ENDS.values.all { it.matches(Regex("[0-9a-f]{32}")) })
+    }
+
     @Test
     fun aReferenceIsFollowed() {
         val root = root()
         val kept = File(root, "my_import/llm.gguf")
         sparseFile(kept, PromptSources.VL4B.bytes)
-        File(root, "iris_3b_turbo").mkdirs()
-        SharedFiles.writeRef(File(root, "iris_3b_turbo"), "llm.gguf", kept)
+        File(root, "flux3_klein").mkdirs()
+        SharedFiles.writeRef(File(root, "flux3_klein"), "llm.gguf", kept)
         assertEquals(kept, PromptSources.copyIn(root, PromptSources.VL4B)?.file)
     }
 
@@ -279,5 +314,61 @@ class PromptSourcesTest {
         // The opening tag was in the prompt: everything before the closing one was thinking.
         assertEquals("A cat.", PromptSources.stripThink("The user wants a cat.</think>\nA cat."))
         assertFalse(PromptSources.stripThink("<think>a</think>A dog <think>b").contains("think"))
+    }
+
+    /** ⭐ Enhance's window (the user, 2026-12-27): the pick goes first while it is there, and each model is offered once. */
+    @Test
+    fun thePickedModelWritesWhileItIsThere() {
+        val s = phone(true, PromptSources.VL4B to "Krea 2", PromptSources.VL8B to "Qwen", PromptSources.VL8B_UNSLOTH to "Ideogram", PromptSources.QWEN35_9B to "MOSS")
+        assertEquals(listOf(Kind.SHIPPED, Kind.VL4B, Kind.VL8B, Kind.QWEN35_9B), PromptSources.choices(s, v79).map { it.kind })
+        assertEquals("not on the CPU alone", listOf(Kind.SHIPPED, Kind.VL4B), PromptSources.choices(s, cpu).map { it.kind })
+        assertEquals(Kind.QWEN35_9B, PromptSources.pick(s, false, v79, chosen = Kind.QWEN35_9B)?.kind)
+        assertEquals("gone: the order again", Kind.SHIPPED, PromptSources.pick(s, false, v79, chosen = Kind.QWEN3_8B)?.kind)
+        assertEquals("it cannot run here", Kind.SHIPPED, PromptSources.pick(s, false, cpu, chosen = Kind.QWEN35_9B)?.kind)
+    }
+
+    /** ⭐ Abraham, 2026-12-28: on one NPU session (the 8 Gen 2) a big encoder is offered, runs when picked, and only for Enhance. */
+    @Test
+    fun oneSessionRunsABigModelOnlyWhenPicked() {
+        val s = phone(false, PromptSources.QWEN3_8B to "Klein 9B", PromptSources.VL8B to "Qwen", PromptSources.VL8B_VISION to "Qwen")
+        assertNull("never by itself", PromptSources.pick(s, false, v73))
+        assertEquals(listOf(Kind.VL8B, Kind.QWEN3_8B), PromptSources.choices(s, v73).map { it.kind })
+        assertEquals(Kind.QWEN3_8B, PromptSources.pick(s, false, v73, chosen = Kind.QWEN3_8B)?.kind)
+        assertNull("Describe stays as it was", PromptSources.pick(s, true, v73, chosen = Kind.VL8B))
+        assertNull("the CPU alone never", PromptSources.pick(s, false, cpu, chosen = Kind.QWEN3_8B))
+        assertEquals("the harness's pin counts as a pick", Kind.QWEN3_8B, PromptSources.pick(s, false, v73, pin = Kind.QWEN3_8B)?.kind)
+        // It did not load: not run, not offered.
+        val failed = v73.copy(failedHere = { it.kind == Kind.QWEN3_8B })
+        assertNull(PromptSources.pick(s, false, failed, chosen = Kind.QWEN3_8B))
+        assertEquals(listOf(Kind.VL8B), PromptSources.choices(s, failed).map { it.kind })
+    }
+
+    /** ⭐ One session's window holds part of a big file; the rest is the CPU's, with a working buffer of its own to pay for. */
+    @Test
+    fun aBigModelOnOneSessionIsSplit() {
+        val klein = phone(false, PromptSources.QWEN3_8B to "Klein 9B").single()
+        val moss = phone(false, PromptSources.QWEN35_9B to "MOSS").single()
+        val krea = phone(false, PromptSources.VL4B to "Krea 2").single()
+        assertEquals(24, PromptSources.npuLayers(klein, "HTP0"))
+        assertEquals(19, PromptSources.npuLayers(moss, "HTP0"))
+        for (s in listOf(klein, moss)) {
+            assertTrue(PromptSources.npuLayers(s, "HTP0") * (s.modelBytes / s.kind.layers) <= 3 * gib)
+            assertEquals("two sessions hold it whole", 99, PromptSources.npuLayers(s, VisionDescriber.TWO_SESSIONS))
+            assertEquals(PromptSources.needFree(s, false) + gib / 2, PromptSources.needFree(s, false, split = true))
+        }
+        for (s in listOf(krea, shipped)) {
+            assertEquals("a 4B fits one window, as before", 99, PromptSources.npuLayers(s, "HTP0"))
+            assertFalse(PromptSources.splits(s, "HTP0"))
+        }
+        assertEquals(0, PromptSources.npuLayers(shipped, "none"))
+        assertEquals(PromptSources.QWEN3_8B.bytes + 3 * gib / 2, PromptSources.needFree(klein, false, split = true))
+    }
+
+    /** ⚠ Unchanged at the usual context; a larger one asks for its own room. */
+    @Test
+    fun aLargerContextAsksForMoreMemory() {
+        assertEquals(PromptSources.needFree(shipped, true), PromptSources.needFree(shipped, true, PromptSources.CTX))
+        // 4096 tokens of 147,456 bytes each.
+        assertEquals(603_979_776L, PromptSources.needFree(shipped, true, 2 * PromptSources.CTX) - PromptSources.needFree(shipped, true))
     }
 }

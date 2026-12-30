@@ -43,6 +43,10 @@ class In(
     val dyn: Map<String, List<In>>? = null,
     /** ⭐ Takes what belongs to a clip or a song too ([Moving]). */
     val clips: Boolean = false,
+    /** ⭐ ComfyUI has it and the phone's engine does not read it: no row on the canvas while it is as ComfyUI leaves it, and a note where it is not ([PlanNode.idle]). */
+    val idle: Boolean = false,
+    /** ⭐ A value that is there to be wired: its port is always on the canvas. */
+    val port: Boolean = false,
 ) {
     class Grow(val prefix: String? = null, val names: List<String>? = null, val min: Int = 0, val max: Int = 100, val optional: Boolean = false)
 
@@ -80,8 +84,16 @@ class PlanNode internal constructor(val planner: Planner, val id: String, val de
 
     fun note(text: String, input: String? = null) = planner.note(id, def.cls, input, text)
 
-    fun fail(input: String?, why: String, instead: String? = null, type: String = "custom_validation_failed"): Nothing =
-        throw NodeError(Problem(id, def.cls, type, why, why, input, instead))
+    fun fail(input: String?, why: String, instead: String? = null, type: String = "custom_validation_failed", extra: Map<String, Any?> = emptyMap()): Nothing =
+        throw NodeError(Problem(id, def.cls, type, why, why, input, instead, extra))
+
+    /** ⭐ One [note] for every setting the engine does not read that was set to something of its own ([In.idle]), each followed by [why]. */
+    fun idle(why: String) {
+        // ⚠ A choice that only brings settings of its own is told by those, not by itself.
+        val set = def.inputs.flatMap { i -> if (i.dyn.isNullOrEmpty()) listOf(i.name to i) else i.dyn[str(i.name)].orEmpty().map { "${i.name}.${it.name}" to it } }
+            .filter { (name, i) -> i.idle && !i.port && has(name) && any(name) != i.default }.map { it.first }
+        if (set.isNotEmpty()) note("${set.joinToString()}: $why", set.first())
+    }
 
     private val values = HashMap<String, Any?>()
 
@@ -142,8 +154,11 @@ class Planner(val phone: ComfyPhone, private val defs: Map<String, NodeDef>, pri
 
     fun note(node: String, cls: String, input: String?, text: String) { notes["$node|$text"] = Note(node, cls, input, text) }
 
-    fun failAt(node: String, why: String, instead: String?): Nothing =
-        throw NodeError(Problem(node, prompt.optJSONObject(node)?.optString("class_type"), "custom_validation_failed", why, why, null, instead))
+    /** …about [node], from another's planning. */
+    fun noteAt(node: String, text: String, input: String?) = note(node, prompt.optJSONObject(node)?.optString("class_type").orEmpty(), input, text)
+
+    fun failAt(node: String, why: String, instead: String?, type: String = "custom_validation_failed", extra: Map<String, Any?> = emptyMap()): Nothing =
+        throw NodeError(Problem(node, prompt.optJSONObject(node)?.optString("class_type"), type, why, why, null, instead, extra))
 
     /** ⭐ Nodes this phone does not have, that something reads. Refused when the planning comes to one; a branch not taken may hold them. */
     private val absent = HashSet<String>()
@@ -317,12 +332,12 @@ class Planner(val phone: ComfyPhone, private val defs: Map<String, NodeDef>, pri
                 else -> "latent of a clip or a song"
             }, when (v) {
                 is FramesV -> "CreateVideo with these frames, or a picture"
-                is SongModelV -> "KSampler with ${ComfyClips.SONG_LATENT}, or a picture model"
+                is SongModelV -> "KSampler with ${if (v.song.flash) ComfyClips.FLASH_LATENT else ComfyClips.SONG_LATENT}, or a picture model"
                 else -> "a sampler or VAEDecode with this latent, or a picture's latent"
             })
             val real = typeOf(v)
             if (said == "*" && !fits(real, i)) bad("return_type_mismatch", "Return type mismatch between linked nodes: $name, received_type($real) mismatch input_type(${i.type})", "a node that gives ${i.type}")
-            return if (i.literal && v != null) literal(p, i, name, v) else v
+            return if (i.literal && v != null && v !is ScoreV) literal(p, i, name, v) else v
         }
         // Some editors wrap a list value so it is not taken for a link.
         (raw as? JSONObject)?.takeIf { it.has("__value__") }?.let { raw = it.opt("__value__") }

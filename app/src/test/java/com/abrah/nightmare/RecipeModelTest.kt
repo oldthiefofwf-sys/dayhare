@@ -196,8 +196,9 @@ class RecipeModelTest {
         for (spec in ModelCatalog.builtIn) {
             SelectedModel.set(ctx, spec.id)
             val offered = com.abrah.nightmare.canvas.RECIPES.filter { it.runsOn(spec) }
-            // A flow that needs no checkpoint is never offered for one.
-            for (r in offered) {
+            // A flow that needs no checkpoint is never offered for one. ⚠ Remove background runs without one (BiRefNet),
+            // and RMBG 3.0 opens the same flow with itself in it ([MatteTest]).
+            for (r in offered.filterNot { spec.matte && it.id in setOf(com.abrah.nightmare.canvas.REMOVE_BG, com.abrah.nightmare.canvas.COMFY_CUTOUT) }) {
                 assertTrue(
                     "${spec.id} was offered ${r.id}, which does not run on a checkpoint",
                     r.usesCheckpoint,
@@ -357,15 +358,15 @@ class RecipeModelTest {
         assertTrue("SD 1.5 was offered the FLUX edit", "flux_edit" !in sdOffered)
     }
 
-    /** ⭐ GitHub #149: MiniMax H3 Image is offered Image edit, at the size its edits need, AND Image to image, at its own. */
+    /** ⭐ GitHub #149: MiniMax H3 Image is offered Image edit, at the size its edits need, AND Image to image, all at the size it starts at (TG-080). */
     @Test
     fun h3ImageIsOfferedBothPictureFlowsAtItsEditSize() {
         val h3 = ModelCatalog.byId("minimax_h3_image")!!
         val offered = com.abrah.nightmare.canvas.RECIPES.filter { it.runsOn(h3) }.map { it.id }
         assertTrue("$offered", "flux_edit" in offered && "img2img" in offered)
         SelectedModel.set(ctx, h3.id)
-        for ((flow, size) in listOf(com.abrah.nightmare.canvas.fluxEditWorkflow() to "1536x1536", img2imgWorkflow() to "1024x1024",
-            com.abrah.nightmare.canvas.defaultWorkflow() to "1024x1024")) {
+        for ((flow, size) in listOf(com.abrah.nightmare.canvas.fluxEditWorkflow() to "1536x1536", img2imgWorkflow() to "1536x1536",
+            com.abrah.nightmare.canvas.defaultWorkflow() to "1536x1536")) {
             val n = samplerOf(flow)
             assertEquals(SdSampler.H3IMAGE.name, n.type)
             assertEquals(size, "${n.params["width"]}x${n.params["height"]}")

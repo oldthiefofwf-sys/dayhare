@@ -2,9 +2,10 @@ package com.abrah.nightmare
 
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -90,10 +91,11 @@ internal fun LibraryPage(vm: HarnessViewModel) {
                 },
                 onRename = vm::renameModel,
                 onRunOn = vm::setRunOn,
+                onDecoder = vm::setDecoder,
                 onRunOnMusic = vm::setMusicRunOn,
                 onTestNpu = { vm.diagnoseBlank(it.id) },
                 onToggleSpeed = vm::toggleMossSpeed,
-                rows = vm.modelRows,
+                rows = remember(vm.modelRows) { com.abrah.nightmare.MossModes.oneCard(vm.modelRows) },
                 // ⚠ Read again with the rows: the first backend start measures the chip, a Run on pick moves a route.
                 recommended = remember(vm.modelRows) { Recommended.picks() },
                 // ⚠ The OR: this screen's buttons mean "the app is doing
@@ -144,9 +146,15 @@ internal fun LibraryPage(vm: HarnessViewModel) {
                 wholeBody = vm.wholeBodyRow,
                 onInstallWholeBody = { askToNotify(); vm.installWholeBody() },
                 onDeleteWholeBody = vm::deleteWholeBody,
+                cutout = vm.cutoutRow,
+                onInstallCutout = { askToNotify(); vm.installCutout() },
+                onDeleteCutout = vm::deleteCutout,
                 snapRef = vm.snapRefRow,
                 onInstallSnapRef = { askToNotify(); vm.installSnapRef() },
                 onDeleteSnapRef = vm::deleteSnapRef,
+                mossSnapRef = vm.mossSnapRefRow,
+                onInstallMossSnapRef = { askToNotify(); vm.installMossSnapRef() },
+                onDeleteMossSnapRef = vm::deleteMossSnapRef,
                 music = vm.musicRow,
                 onInstallMusic = { askToNotify(); vm.installMusic() },
                 onDeleteMusic = vm::deleteMusic,
@@ -214,6 +222,7 @@ internal fun LibraryPage(vm: HarnessViewModel) {
                 onToggleFavourite = vm::toggleResultFavourite,
                 thumbnailFor = vm::thumbnailFor,
                 onOpenFlow = { vm.openResultFlow(it.id) },
+                canOpenFlow = !vm.renderingNow,
                 transferFor = vm::infoTransferFor,
                 diagnoseFor = vm::diagnoseFor,
                 logFor = vm::runLogOf,
@@ -282,12 +291,10 @@ internal fun ResultViewerWindow(vm: HarnessViewModel) {
     vm.viewingResult?.let { _ ->
         if (vm.viewingSet.isNotEmpty()) androidx.compose.ui.window.Dialog(
             onDismissRequest = { vm.closeResult() },
-            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
         ) {
-            // ⚠ Sized by the window's real frame, not the display —
-            // the full-height Dialog trap ([rememberDialogHeight]).
-            val viewerHeight = com.abrah.nightmare.canvas.rememberDialogHeight()
-            Box(Modifier.fillMaxWidth().height(viewerHeight)) { com.abrah.nightmare.ui.ResultViewer(
+            // ⚠ The viewer's own `navigationBarsPadding()` is 0 inside a dialog, so its buttons are kept clear of the bar here.
+            Box(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color.Black).padding(com.abrah.nightmare.ui.fullScreenDialogPadding())) { com.abrah.nightmare.ui.ResultViewer(
                 onToggleFavourite = vm::toggleResultFavourite,
                 items = vm.viewingSet,
                 startIndex = vm.viewingIndex,
@@ -305,6 +312,7 @@ internal fun ResultViewerWindow(vm: HarnessViewModel) {
                 logFor = vm::runLogOf,
                 onDismiss = { vm.closeResult() },
                 onOpenFlow = { r -> vm.closeResult(); vm.openResultFlow(r.id) },
+                canOpenFlow = !vm.renderingNow,
                 onDelete = { r -> vm.deleteResult(r.id) },
                 onSave = { r -> vm.saveResultsToGallery(listOf(r.id)) },
                 onShare = { r -> vm.shareResultImage(r.id) },

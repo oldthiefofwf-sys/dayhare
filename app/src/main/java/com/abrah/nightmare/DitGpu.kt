@@ -79,6 +79,7 @@ object DitGpu {
     fun load(context: Context) {
         failed = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(FAILED_KEY, false)
         DitRoute.load(context)
+        DitDecoder.load(context)
     }
 
     /** ⚠ Pure: a launch log whose GPU backend never came up. */
@@ -144,7 +145,8 @@ object DitGpu {
     /**
      * ⭐ A tiny decoder (madebyollin's TAE family, MIT) that decodes in place of the VAE (backend 052's `NM_DIT_TAESD`).
      * The VAE on this GPU took ~4 min at 1024² in 488 ms dispatches, ~7 min on the CPU; taef2 on the CPU 13.5 s, and
-     * Klein's 512² picture looked the same by eye. [Prefs.ditTaesd] (on) turns it off for the full VAE.
+     * Klein's 512² picture looked the same by eye. [DitDecoder] Full keeps the full VAE.
+     * ⚠ The engine then READS a picture with its small encoder too (image to image, SnapRef's reference): one runner does both.
      */
     data class Tae(val file: String, val url: String, val bytes: Long, val fallbackUrl: String? = null)
 
@@ -155,6 +157,15 @@ object DitGpu {
     val TAEF1 = Tae(
         "taef1.safetensors", "https://huggingface.co/madebyollin/taef1/resolve/main/diffusion_pytorch_model.safetensors",
         9_848_636L,
+    )
+
+    /**
+     * ⭐ For Qwen Image 2.1's VAE (engine `dit/290`), on the 8s chips with Turbo alone ([ModelSpec.qwenOnSChip]). S25 held to them, 1024x1024: 120 s
+     * a picture against 351 with the full decoder on the CPU. ⚠ A file of the MODEL ([ModelCatalog.QWEN21_TAE]), not of the engine: no other model wants it.
+     */
+    val TAEQI21 = Tae(
+        "taeqi2_1.safetensors",
+        "https://huggingface.co/madebyollin/taeqi2_1/resolve/5d62f11fee0068b4df7bd699ddab685e32174010/taeqi2_1.safetensors", 30_591_264L,
     )
 
     val ALL = listOf(TAEF2, TAEF1)
@@ -173,21 +184,45 @@ object DitGpu {
     /**
      * ⭐ The tiny decoder on an INT8-only chip ([ModelSpec.i8HmxOn]), whose NPU cannot run the full one ([int8Tae]). Anima's: the
      * file the 8 Gen 1 route decodes with. S25 forced to v73, 1024x1024, 10 steps: 46 s a picture, 9 of them the decode, against 104.
-     * ⚠ Fetched with the engine ([DitEngine.install]); null without it or with the tiny decoder turned off, then the CPU decodes.
+     * ⚠ Fetched with the engine ([DitEngine.install]); null without it or with [DitDecoder] on Full, then the CPU decodes.
      */
     fun int8TinyDecoder(context: Context, spec: ModelSpec?): String? {
         val tae = int8Tae(spec) ?: return null
-        return taeFile(context, tae).takeIf { Prefs.ditTaesd && it.length() == tae.bytes }?.absolutePath
+        return smallFile(context, spec!!, tae)
     }
+
+    /** ⭐ Where [tae] lies for [spec]: beside the engine, or in the model's own folder. */
+    private fun fileFor(context: Context, spec: ModelSpec, tae: Tae): File =
+        if (tae == TAEQI21) File(spec.dir(context), tae.file) else taeFile(context, tae)
+
+    /** ⚠ Null too when it is missing, damaged, or the person chose Full. */
+    private fun smallFile(context: Context, spec: ModelSpec, tae: Tae): String? =
+        fileFor(context, spec, tae).takeIf { !DitDecoder.full(spec.id) && it.length() == tae.bytes }?.absolutePath
+
+    /**
+     * ⭐⭐ Pure: the small decoder [spec] has on this phone and route, or null where its full one runs well ([DitDecoder]'s choice is shown
+     * only where this answers): on the GPU route [taeFor], on an INT8-only NPU [int8Tae]. Nothing on an 8 Elite's NPU.
+     */
+    fun smallTae(spec: ModelSpec?, caps: DeviceProbe.Caps = DeviceProbe.caps(), pick: RunOn? = null): Tae? = when {
+        spec == null || !spec.isDit || DitRoute.hexAnima(spec, caps, pick) -> null
+        DitRoute.gpu(spec, caps, pick ?: DitRoute.choice(spec.id)) && taeFor(spec) != null -> taeFor(spec)
+        else -> int8Tae(spec).takeIf { spec.i8HmxOn(caps) }
+    }
+
+    /** ⭐ The small decoder a launch would take now, by its file; null = the full one. What a running engine is compared with ([BackendProcess.decoderStale]). */
+    fun smallNow(context: Context, spec: ModelSpec?, caps: DeviceProbe.Caps): String? =
+        smallTae(spec, caps)?.let { smallFile(context, spec!!, it) }
 
     /**
      * ⭐ Which one: Anima's Wan-space [HexAnima.TAEW21], Z-Image's [TAEF1] (Telegram #9493: a real 8s Gen 3 spent 295 of a
-     * picture's 452 s in the full VAE on its CPU). Null for the families whose own decoder runs on the INT8 unit
+     * picture's 452 s in the full VAE on its CPU), Qwen Image 2.1 Turbo's [TAEQI21]. ⚠ Not the Qwen base or an import, which nobody ran there
+     * with it. Null for the families whose own decoder runs on the INT8 unit
      * ([BackendProcess.int8Decode]) or has no tiny one here.
      */
     fun int8Tae(spec: ModelSpec?): Tae? = when (spec?.family) {
         Family.ANIMA_DIT -> HexAnima.TAEW21
         Family.ZIMAGE -> TAEF1
+        Family.QWEN21 -> TAEQI21.takeIf { spec.id in DitRoute.INT8_MODELS }
         else -> null
     }
 
@@ -200,11 +235,11 @@ object DitGpu {
         context: Context, spec: ModelSpec?, caps: DeviceProbe.Caps,
         now: Long = android.os.SystemClock.elapsedRealtime(),
         background: (() -> Unit) -> Unit = { kotlin.concurrent.thread(name = "tiny-decoder", isDaemon = true) { it() } },
-        fetch: (Tae) -> Unit = { installInt8Tae(context, it, {}, { false }) },
+        fetch: (Tae) -> Unit = { installInt8Tae(context, it, {}, { false }, fileFor(context, spec!!, it)) },
     ): String? {
         int8TinyDecoder(context, spec)?.let { return it }
         val tae = int8Tae(spec) ?: return null
-        if (!Prefs.ditTaesd || !spec!!.i8HmxOn(caps)) return null
+        if (DitDecoder.full(spec!!.id) || !spec.i8HmxOn(caps)) return null
         synchronized(taeTried) {
             if (taeTried[tae.file]?.let { now - it < TAE_RETRY_MS } == true) return null
             taeTried[tae.file] = now
@@ -229,8 +264,9 @@ object DitGpu {
     }
 
     @Synchronized  // the engine's install and [launchTinyDecoder] write the same `.part`
-    private fun installInt8Tae(context: Context, tae: Tae, onProgress: (ModelInstaller.Progress) -> Unit, isCancelled: () -> Boolean) {
-        val dest = taeFile(context, tae)
+    private fun installInt8Tae(
+        context: Context, tae: Tae, onProgress: (ModelInstaller.Progress) -> Unit, isCancelled: () -> Boolean, dest: File = taeFile(context, tae),
+    ) {
         if (dest.length() == tae.bytes) return
         val part = File(dest.path + ".part")
         try {
@@ -263,15 +299,14 @@ object DitGpu {
 
     /**
      * ⭐ The launch environment for [spec] on the GPU, or empty when it does not take the route: the device spec,
-     * the cuts, and the tiny decoder when it is on and present.
+     * the cuts, and the tiny decoder when it is present and [DitDecoder] is not on Full.
      */
     fun launchEnv(context: Context, spec: ModelSpec?, caps: DeviceProbe.Caps = DeviceProbe.caps()): Map<String, String> {
         if (!runs(spec, caps)) return emptyMap()
         return buildMap {
             put("NM_DIT_BACKEND", if (failed) BlankDiagnosis.CPU_ALL else BACKEND)
             putAll(envFor(spec, caps.soc))
-            val tae = spec?.let(::taeFor)?.let { taeFile(context, it) }
-            if (Prefs.ditTaesd && tae != null && tae.isFile) put("NM_DIT_TAESD", tae.absolutePath)
+            spec?.let(::taeFor)?.let { smallFile(context, spec, it) }?.let { put("NM_DIT_TAESD", it) }
             put("NM_DIT_THREADS", threads().toString())
             // im2col decodes faster (17 against 24 s, 4 threads) for a 1 GB bigger buffer: only where it fits.
             if (caps.ramBytes >= ROOMY_RAM) put("NM_DIT_VAE_DIRECT", "0")

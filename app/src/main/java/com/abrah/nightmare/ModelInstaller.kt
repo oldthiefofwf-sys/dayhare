@@ -72,6 +72,11 @@ object ModelInstaller {
         build: Build,
         onProgress: (Progress) -> Unit,
         isCancelled: () -> Boolean = { false },
+        /**
+         * ⭐ The newer build over an installed older one ([ModelSpec.updateBytes]), only ever on the person's tap: without it an
+         * install takes the older one as it is. The old file is there until the new one is whole and checked.
+         */
+        update: Boolean = false,
     ) {
         // ⚠⚠⚠ ONE install per model, across every caller. The Models tab
         // guards its own button, but the headless `model_install` op does not
@@ -82,7 +87,7 @@ object ModelInstaller {
         // caller fails at once rather than waiting behind a 7 GB download.
         if (!inFlight.add(spec.id)) throw IOException("${spec.label} is already downloading")
         try {
-            installOnce(context, spec, build, onProgress, isCancelled)
+            installOnce(context, spec, build, onProgress, isCancelled, update)
         } finally {
             inFlight.remove(spec.id)
         }
@@ -100,6 +105,7 @@ object ModelInstaller {
         build: Build,
         onProgress: (Progress) -> Unit,
         isCancelled: () -> Boolean,
+        update: Boolean,
     ) {
         // ⚠ OUR folder, always — never Local Dream's, even when its copy is the one in use.
         val modelDir = spec.ownDir(context).apply { mkdirs() }
@@ -120,14 +126,15 @@ object ModelInstaller {
             BackendProcess.runtimeDir(context), DeviceProbe.runtimeLibs(QnnPack.FILES.keys.toList()),
         )
         // ⭐ Less what a donor model holds whole ([ModelSpec.partsFrom]: Fun Control's umT5 and TAEHV).
-        val fetchList = spec.toFetch(context)
+        // ⭐ An update's bar counts what it downloads, not the parts that stay.
+        val fetchList = spec.toFetch(context, update).let { l -> if (update) spec.missingPreferred(context).let { m -> l.filter { it.name in m } } else l }
         // ⚠⚠ What the spec calls MISSING, not every file whose size differs from the catalogue's. A user-swapped
         // `llm.gguf` its header proves whole, or a bring-your-own `dit.safetensors`, passes [ModelSpec.missing] at
         // another size; fetched again, the smaller one was Range-resumed into a file of the official LENGTH made of
         // two files' bytes (it then passed the size check and rendered garbage), the larger one deleted as junk
         // (a 6 GB fine-tune). Repair pressed for a missing VAE must touch the VAE only. ⚠ `null` = the spec reads
         // another folder (Local Dream's): fetch as before, nothing of the user's is in ours.
-        val missingNow = if (spec.dir(context) == modelDir) spec.missing(context).toSet() else null
+        val missingNow = if (spec.dir(context) == modelDir) (if (update) spec.missingPreferred(context) else spec.missing(context)).toSet() else null
         val wanted = { f: RemoteFile -> missingNow == null || f.name in missingNow }
         val packageTotal = runtimeBytes + engineBytes + fetchList.sumOf { maxOf(it.bytes, it.sourceBytes) }
         if (runtimeBytes > 0) {
@@ -173,7 +180,9 @@ object ModelInstaller {
                 if (!wanted(f)) {
                     Log.i(TAG, "kept ${f.name} (${out.length()} bytes): the spec accepts it as it is")
                 } else if (convert == null) {
-                    checked(f, out, isCancelled) { to ->
+                    checked(f, out, isCancelled, { move ->
+                        if (update) whenIdle(spec, { onProgress(Progress("waiting for the render to end", before + f.bytes, total)) }, isCancelled, move) else move()
+                    }) { to ->
                         fetchWithFallback(f.url, f.fallbackUrl, to, f.bytes, "downloading", { p ->
                             onProgress(Progress(p.phase, before + p.done, total))
                         }, isCancelled)
@@ -212,11 +221,17 @@ object ModelInstaller {
                 }
                 before += maxOf(f.bytes, f.sourceBytes)
             }
-            val missing = spec.missing(context)
+            val missing = if (update) spec.missingPreferred(context) else spec.missing(context)
             if (missing.isNotEmpty()) {
                 throw IOException("install incomplete, still missing: ${missing.joinToString()}")
             }
             Log.i(TAG, "installed ${spec.id} (${spec.bytesOnDisk(context)} bytes)")
+            // ⭐ MOSS's newer weights are in, whole and checked: no mode reads the older ones again, so they go, with nothing rendering from them.
+            if (MossModes.groupOf(spec.id) != null) MossModes.oldWeights(context).takeIf { it.isNotEmpty() }?.let { old ->
+                whenIdle(spec, { onProgress(Progress("waiting for the render to end", total, total)) }, isCancelled) {
+                    old.forEach { if (it.delete()) Log.i(TAG, "removed ${it.parentFile?.name}'s older ${it.name}: the newer one is here") }
+                }
+            }
             return
         }
 
@@ -332,18 +347,54 @@ object ModelInstaller {
         isCancelled: () -> Boolean,
     ) = fetch(spec.url(build), dest, build.bytes, "downloading", onProgress, isCancelled)
 
+    /** ⭐ A download that has not become its file yet, running or stopped: nothing loads it. */
+    internal fun isPartial(name: String): Boolean = listOf(".part", ".mt", ".mt.ranges", ".unchecked").any { name.endsWith(it) }
+
     /** Where [checked] downloads a file that has a [RemoteFile.sha256]. */
     internal fun unchecked(out: File) = File(out.path + ".unchecked")
 
-    /** What [f] still needs on the disk: its size without what a stopped download of it holds, under either name. */
+    /**
+     * What [f] still needs on the disk: its size without what a stopped download of it holds. ⚠ A file with a [RemoteFile.sha256] is
+     * downloaded under its other name only ([checked]), so what lies under [out] is another file's: MiniMax H3's older DiT is the
+     * LARGER one, and an update over it asked for no room at all.
+     */
     internal fun toFetch(f: RemoteFile, out: File): Long =
-        (f.bytes - maxOf(partialBytes(out), if (f.sha256 != null) partialBytes(unchecked(out)) else 0L)).coerceAtLeast(0L)
+        if (out.length() == f.bytes) 0L
+        else (f.bytes - partialBytes(if (f.sha256 != null) unchecked(out) else out)).coerceAtLeast(0L)
+
+    /** The [RunLock]'s name while an update puts its file in place. */
+    internal const val UPDATE = "update"
+
+    /**
+     * ⭐ Runs [move], which puts a newer file under a name the backend may have open, while nothing renders and with the backend that
+     * holds [spec] let go. ⚠ The engine reads its weights off that name for as long as a clip runs, and a clip's schedule was chosen
+     * by the file it began with ([ModelCatalog.videoShift]).
+     */
+    internal fun whenIdle(spec: ModelSpec, waiting: () -> Unit, isCancelled: () -> Boolean, move: () -> Unit) {
+        while (!RunLock.tryAcquire(UPDATE)) {
+            if (isCancelled()) throw Cancelled()
+            waiting()
+            Thread.sleep(TICK_MS)
+        }
+        try {
+            // ⚠ Any mode of it: they read one file ([MossModes]).
+            if (MossModes.all(spec).any { it.id == BackendProcess.launchedKey?.model }) BackendProcess.stop()
+            move()
+        } finally {
+            RunLock.release(UPDATE)
+        }
+    }
 
     /**
      * ⭐ [fetch]es [f] into [out], through its [RemoteFile.sha256] when it has one. ⚠ Under another name until the check has passed: the
      * right size and name count as installed, so an app killed during the check would have kept an unchecked file for good.
      */
-    internal fun checked(f: RemoteFile, out: File, isCancelled: () -> Boolean = { false }, fetch: (File) -> Unit) {
+    internal fun checked(
+        f: RemoteFile, out: File, isCancelled: () -> Boolean = { false },
+        /** Runs the rename into place, now or once it may ([whenIdle]). */
+        place: (move: () -> Unit) -> Unit = { it() },
+        fetch: (File) -> Unit,
+    ) {
         val sha = f.sha256
         if (sha == null || out.length() == f.bytes) return fetch(out)
         val raw = unchecked(out)
@@ -352,7 +403,16 @@ object ModelInstaller {
             raw.delete()
             throw IOException("${f.name}: the download is damaged, try again")
         }
-        if (!raw.renameTo(out)) throw IOException("could not move ${raw.name} into place")
+        place {
+            java.nio.file.Files.move(
+                raw.toPath(), out.toPath(),
+                java.nio.file.StandardCopyOption.ATOMIC_MOVE, java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+            )
+        }
+        // ⚠ What a stopped download of the file before this one left under [out]'s own name: nothing reads it again.
+        partOf(out).delete()
+        File(out.path + ".mt").delete()
+        File(out.path + ".mt.ranges").delete()
     }
 
     /** ⭐ [fetch] from [url], then from [fallback] if that fails for any reason but a cancel (one resumable `.part` serves both). */
@@ -466,6 +526,18 @@ object ModelInstaller {
         val link = Link()
         while (true) {
             if (isCancelled()) throw Cancelled()
+            // ⚠ A new row of tries afterwards: the ones the network's end used up are not this connection's.
+            if (onHold()) {
+                onProgress(Progress(RECONNECTING, part.length(), bytes))
+                patience.reset()
+                DownloadJob.rest()
+                try {
+                    waitOut(isCancelled)
+                } finally {
+                    DownloadJob.awake()
+                }
+                continue
+            }
             // ⚠ A part already whole (the app died before the rename) asks for nothing: the request for "the rest"
             // was answered 416, and that file failed for good.
             if (part.isFile && part.length() == bytes) return
@@ -480,11 +552,12 @@ object ModelInstaller {
                 e
             }
             if (isCancelled()) throw Cancelled()
+            if (onHold()) continue
             val wait = patience.next()
             if (wait < 0) throw gaveUp(source.host, arriving, name, part.length(), bytes, link.answered, failed, resume)
             Log.w(TAG, "$name: ${failed.message}; asking again in ${wait / 1000} s")
             onProgress(Progress(RECONNECTING, part.length(), bytes))
-            pause(wait, isCancelled)
+            pause(wait) { isCancelled() || onHold() }
         }
     }
 
@@ -555,6 +628,7 @@ object ModelInstaller {
                     val watch = StallWatch()
                     while (true) {
                         if (isCancelled()) throw Cancelled()
+                        if (onHold()) throw Held()
                         val n = input.read(buf)
                         if (n < 0) break
                         val known = (from - written).coerceIn(0L, n.toLong()).toInt()
@@ -702,6 +776,12 @@ object ModelInstaller {
 
     private class RangesRefused : NoRetry("the server ignored a Range request")
 
+    /**
+     * ⭐ The same answer to a download that holds bytes already: a drop, asked again under [Patience] with every byte kept. ⚠⚠ As
+     * [RangesRefused] it deleted what all four ranges held: one such answer took a download back to 0 after gigabytes.
+     */
+    private class WholeFile : IOException("the server answered a Range request with the whole file")
+
     /** ⚠ A connection still alive but barely moving ([StallWatch]); a fresh one resumes the file. */
     private class Stalled : IOException("the download slowed to a crawl")
 
@@ -734,9 +814,6 @@ object ModelInstaller {
      * request it ignored) or the phone's own storage. No [Patience] is spent on it: it ends the download at once.
      */
     internal open class NoRetry(message: String?, cause: Throwable? = null) : IOException(message, cause)
-
-    /** ⭐ The server has no such file for us (Hugging Face answers 401 for a repo that is gone, 404 for a file): [ModelCatalog.olderInstead]. */
-    internal class NotOnServer(message: String) : NoRetry(message)
 
     /** ⚠ The phone's own storage failing (full, the folder gone): no other connection mends that, and no other address ([toTell]). */
     private class Storage(cause: IOException) : NoRetry(cause.message, cause)
@@ -860,7 +937,7 @@ object ModelInstaller {
     private const val WARM_MS = 120_000L
 
     /** What the bar says during a pause: it is waiting, not stuck. */
-    private const val RECONNECTING = "reconnecting"
+    internal const val RECONNECTING = "reconnecting"
 
     /**
      * When each host last sent a byte of any download ([android.os.SystemClock.uptimeMillis]), by the name it was asked
@@ -893,6 +970,21 @@ object ModelInstaller {
         }
     }
 
+    /**
+     * ⭐ Whether the system has stopped the transfer for now ([DownloadJob.paused]): connections close, no try is counted,
+     * and the download waits where it stands.
+     */
+    @androidx.annotation.VisibleForTesting
+    @Volatile
+    internal var onHold: () -> Boolean = { DownloadJob.paused }
+
+    /** ⚠ A connection given up because of [onHold]: neither a drop nor a cancel. */
+    private class Held : IOException("the system stopped the transfer")
+
+    private fun waitOut(stopped: () -> Boolean) {
+        while (onHold() && !stopped()) nap(NAP_MS)
+    }
+
     /** ⚠ [block] reads or writes the phone's own storage: what it throws is a [Storage], not a drop. */
     private inline fun <T> local(block: () -> T): T = try {
         block()
@@ -906,7 +998,6 @@ object ModelInstaller {
      */
     private fun refused(code: Int, url: String): IOException =
         if (code == 408 || code == 429 || code >= 500) Busy(code, url)
-        else if (code == 401 || code == 404 || code == 410) NotOnServer("HTTP $code for ${shown(url)}")
         else NoRetry("HTTP $code for ${shown(url)}")
 
     /**
@@ -949,6 +1040,18 @@ object ModelInstaller {
             if (warm(host)) fed = true
             if (misses >= (if (fed) TRIES else FIRST_TRIES)) return -1L
             return minOf(PAUSE_MAX_MS, 1_000L shl (row - 1).coerceIn(0, 5))
+        }
+
+        /**
+         * ⭐ A new row of tries for after a wait for the system ([onHold]). ⚠ Called BEFORE that wait: it can outlast
+         * [WARM_MS], and a download that was arriving then had three tries left, about 3 s, once the app was opened.
+         */
+        fun reset() {
+            if (warm(host) || file() > fileMark) fed = true
+            row = 0
+            misses = 0
+            streamMark = stream()
+            fileMark = file()
         }
     }
 
@@ -1057,6 +1160,16 @@ object ModelInstaller {
         fun range(i: Int) {
             val patience = Patience(source.host, { done.get(i) }, { held() })
             while (!stop.get() && starts[i] + done.get(i) < ends[i]) {
+                if (onHold()) {
+                    patience.reset()
+                    waiting.incrementAndGet()
+                    try {
+                        waitOut { stop.get() }
+                    } finally {
+                        waiting.decrementAndGet()
+                    }
+                    continue
+                }
                 val pos = starts[i] + done.get(i)
                 val conn = (source.openConnection() as HttpURLConnection).apply {
                     connectTimeout = 30_000
@@ -1072,7 +1185,7 @@ object ModelInstaller {
                     link.answered = true
                     // ⚠⚠ A whole file here, or another one below, ends every range and deletes what all four hold: a
                     // [Page] is told apart from both first.
-                    if (code == HttpURLConnection.HTTP_OK) throw if (answersWithPage(conn, held())) Page() else RangesRefused()
+                    if (code == HttpURLConnection.HTTP_OK) throw if (answersWithPage(conn, held())) Page() else if (held() > 0) WholeFile() else RangesRefused()
                     // ⚠ downloads-2: a total other than ours is another file; its ranges would be cut at our length.
                     if (code == HttpURLConnection.HTTP_PARTIAL || code == HTTP_RANGE_NOT_SATISFIABLE) {
                         val total = rangeTotal(conn)
@@ -1080,9 +1193,10 @@ object ModelInstaller {
                             throw if (isPage(total, held())) Page() else WrongFile(dest.name, total, bytes)
                         }
                     }
-                    if (code != HttpURLConnection.HTTP_PARTIAL) throw refused(code, url)
+                    // ⚠ A connection closed for [onHold] can come back as an answer that is none.
+                    if (code != HttpURLConnection.HTTP_PARTIAL) throw if (onHold()) Held() else refused(code, url)
                     // ⚠ A 206 for another offset would be written at ours (see [stream]).
-                    if (rangeStart(conn).let { it >= 0 && it != pos }) throw RangesRefused()
+                    if (rangeStart(conn).let { it >= 0 && it != pos }) throw if (held() > 0) WholeFile() else RangesRefused()
                     local { java.io.RandomAccessFile(mt, "rw") }.use { raf ->
                         local { raf.seek(pos) }
                         try {
@@ -1125,12 +1239,13 @@ object ModelInstaller {
                     conn.disconnect()
                 }
                 val e = dropped ?: continue
+                if (onHold()) continue
                 val wait = patience.next()
                 if (wait < 0) throw Spent(e)
                 Log.w(TAG, "range $i of ${dest.name}: ${e.message}; asking again in ${wait / 1000} s")
                 waiting.incrementAndGet()
                 try {
-                    pause(wait) { stop.get() }
+                    pause(wait) { stop.get() || onHold() }
                 } finally {
                     waiting.decrementAndGet()
                 }
@@ -1154,17 +1269,25 @@ object ModelInstaller {
             java.io.RandomAccessFile(side, "rw").use { it.write(record.toByteArray()) }
         }
         var lastPersist = 0L
+        var told = false
         while (workers.any { it.isAlive }) {
             if (isCancelled()) halt()
+            if (onHold()) live.forEach { runCatching { it.disconnect() } }
             val now = android.os.SystemClock.uptimeMillis()
             if (now - lastPersist >= PERSIST_MS) {
                 lastPersist = now
                 persist()
             }
             val busy = workers.count { it.isAlive }
-            onProgress(Progress(if (busy > 0 && waiting.get() >= busy) RECONNECTING else label, held(), bytes))
+            // ⚠ Said once: a wait for the system can last hours, and every line of it reaches the notification shade.
+            val waits = busy > 0 && waiting.get() >= busy
+            if (!(waits && onHold() && told)) onProgress(Progress(if (waits) RECONNECTING else label, held(), bytes))
+            told = waits && onHold()
+            // ⚠ Only once every range waits: until then the last bytes are on their way to the disk.
+            if (told) DownloadJob.rest() else DownloadJob.awake()
             workers.firstOrNull { it.isAlive }?.join(TICK_MS)
         }
+        DownloadJob.awake()
         persist()
         val got = held()
         onProgress(Progress(label, got, bytes))
@@ -1184,7 +1307,8 @@ object ModelInstaller {
             }
             // ⚠ Nothing gained: let one connection try instead (a host that refuses ranges,
             // or limits connections). Something gained: fail now, resume next time.
-            if (t is RangesRefused || got == startedWith && startedWith == 0L) {
+            // ⚠ …and a host that answers a whole row of tries with the whole file gives no ranges now: the file can only be had whole.
+            if (t is RangesRefused || got == startedWith && startedWith == 0L || t is Spent && t.last is WholeFile) {
                 Log.i(TAG, "${dest.name}: parallel download not possible (${t.message}); one connection")
                 mt.delete()
                 side.delete()

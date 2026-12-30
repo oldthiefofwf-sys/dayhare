@@ -77,11 +77,15 @@ class DayhareShotsTest {
     @Test
     fun formingAtTheSixthStep() = shoot("create-forming-late", body = page(forming(6)))
 
-    private fun forming(step: Int): CreateView {
+    @Test
+    fun finishBesideCancel() = shoot("create-finish", body = page(forming(3, finish = true)))
+
+    private fun forming(step: Int, finish: Boolean? = null): CreateView {
         val frame = Forming(form.width, form.height, 7).frame(picture(56, 72), Forming.sigma(step, 8))
         return CreateView(
             spec, listOf(spec), takesLoras = true, generating = true, frame = frame.asImageBitmap(),
             run = RunLogState(startedAtMs = 1, now = "KSampler", step = step to 9, askedSteps = 8, prepMs = 1, progressKey = spec.id, lastIsDecode = true),
+            finish = finish,
         )
     }
 
@@ -203,6 +207,7 @@ class DayhareShotsTest {
     @Test fun aClipMovedByAVideo() = laidOut("comfy_motion")
     @Test fun aClipOfAPicture() = laidOut("comfy_h3_ref")
     @Test fun aSong() = laidOut("comfy_music")
+    @Test fun aSongFromOneFile() = laidOut("comfy_music_flash")
     @Test fun anEdit() = laidOut("comfy_edit")
     @Test fun aRedrawnPart() = laidOut("comfy_inpaint")
 }

@@ -59,6 +59,8 @@ object DitMemoryPlan {
         val snapRefWeighed: Boolean = false,
         /** ⭐ The picture is too large for the VAE to take whole ([ContextKey.vaePieces]). */
         val vaePieces: Boolean = false,
+        /** ⭐ Anima steered by a depth picture ([AnimaControl], [ContextKey.control]): 0.6 GB of weights beside the model. */
+        val control: Boolean = false,
     )
 
     /**
@@ -199,7 +201,7 @@ object DitMemoryPlan {
     private fun keepNeeds(req: Request, device: Device): Long? {
         val spec = req.spec ?: return null
         if (spec.family != Family.MOSS || req.gpu || device.belowV79) return null
-        return keptDitBytes(req).takeIf { it > 0 }?.let { it + KEEP_DIT_ROOM }
+        return keptDitBytes(req).takeIf { it > 0 }?.let { it + KEEP_DIT_ROOM + (if (req.snapRef > 0) MOSS_REFERENCE_ROOM else 0L) }
     }
 
     /**
@@ -220,6 +222,12 @@ object DitMemoryPlan {
 
     /** ⚠ Measured on the S25 (1024², two pictures, 2026-12-19): 1.4 GB over the DiT at the lowest, no deeper than its own encoder stage goes. */
     private const val KEEP_DIT_ROOM = 2_500_000_000L
+
+    /**
+     * ⭐ What a character reference holds beside the DiT ([MossSnapRef]): 516,096 bytes for each of a whole 512x768 picture's 1,536 tokens, and the
+     * adapter's 67 MB. ⚠ Reckoned, not measured in the app. A cut-out picture holds a third.
+     */
+    private const val MOSS_REFERENCE_ROOM = 860_000_000L
 
     /** ⚠ Pure: the smaller of a launch's own budget and what this phone taught us; [cap] alone stands in for no budget. */
     fun cappedDitBudget(budget: String?, cap: String?): String? {
@@ -380,6 +388,28 @@ object DitMemoryPlan {
         else -> null
     }
 
+    /**
+     * ⭐⭐ A Wan 2.2 5B clip that [videoBudget] would hold whole, streamed when too little memory is free at launch: 12 GB phones ended such
+     * clips at 1.7 to 1.9 GB free, 1.44 at the worst. Up to the last step a clip took its [Clip.pinnedBytes] plus 733 MB
+     * (832x480, 25 frames) and 410 MB (121 frames) on the S25 (`docs/VIDEO-GGML.md` §4); the decode takes less, the DiT is gone by then ([releasesDit]).
+     * ⭐ Streamed, the same clip to the bit (S25, INT8, 832x480, 121 frames, one run each, 2026-12-29): 125 s against 120, and 3,865 MB free at the
+     * lowest against 3,040. ⚠ In 16-bit on an older engine it was 196 s of steps against 152, so the floor is [WAN_FLOOR], not [FLOOR].
+     * ⚠ Not the 1.3B: 1.4 GB of weights, which the smallest budget would hold whole anyway. Not below v79 or the 14B: always a key budget.
+     */
+    private fun wanFootprint(req: Request, device: Device): Footprint? {
+        val clip = req.clip ?: return null
+        if (device.availBytes <= 0L) return null  // not read: whole, as before
+        if (device.belowV79 || clip.profile.alwaysStream || clip.profile.sound || clip.profile.ditBytes < RELEASE_FROM) return null
+        val streamed = videoBudget(clip.pinnedBytes, device.ramBytes, device.knownArch, stream = true, clip.profile) ?: return null
+        return Footprint(clip.pinnedBytes + WAN_BESIDE, listOf(streamed to 0L), WAN_FLOOR)
+    }
+
+    /** ⭐ What a whole Wan clip takes over its weights and compute: 733 MB, the larger of the two measured. */
+    private const val WAN_BESIDE = 733L shl 20
+
+    /** ⚠ What a whole Wan clip must leave free: [KREA12_FLOOR]'s 1.5 GB. At [FLOOR] a 5 s clip would stream below 7.4 GB free, most of a 12 GB phone's days. */
+    internal const val WAN_FLOOR = 1_500_000_000L
+
     private const val H3_BUDGET = "4.5"
 
     /** ⚠ H3's budget past [WanVideoNode.WanProfile.maxTokens]: only the 10.1 s clip at 384² or smaller (v79+) gets there. */
@@ -443,7 +473,9 @@ object DitMemoryPlan {
             // ⭐ MiniMax H3 Image: an 11.6 GB DiT, held by no phone, streams on every one ([H3_IMAGE_BUDGET]).
             Family.H3IMAGE -> Footprint(null, listOf(H3_IMAGE_BUDGET to 0L))
             // ⭐ Anima with a character reference ([snapRefFootprint]); plain Anima keeps the rule it always had, the import one below.
-            Family.ANIMA_DIT -> if (req.snapRef > 0) snapRefFootprint(req) else importFootprint(spec, req.ditBytes)
+            Family.ANIMA_DIT -> if (req.control) controlFootprint(req) else if (req.snapRef > 0) snapRefFootprint(req) else importFootprint(spec, req.ditBytes)
+            // ⭐ A Wan 2.2 5B clip, held whole only where that leaves [WAN_FLOOR] free ([wanFootprint]).
+            Family.WAN -> wanFootprint(req, device)
             Family.FIBO2 -> Footprint(FIBO_WHOLE + importExtra(req), listOf("4" to 0L))
             Family.FLUX1 -> Footprint(FLUX1_WHOLE + importExtra(req), listOf("4" to 0L))
             // ⚠ Krea 2 keeps its two measured whole costs and the 12 GB tester's 1.5 GB floor ([KREA_WHOLE]).
@@ -514,6 +546,21 @@ object DitMemoryPlan {
             listOf(SNAPREF_BUDGET to 0L),
         )
     }
+
+    /**
+     * ⭐ Anima with its ControlNet ([AnimaControl]), whole: 4.5 and 5.0 GB at 1152x896 against 3.7 and 4.3 without (S25, 12 GB, 2026-12-27, the engine's own
+     * tool, two pictures each). ⚠ Streamed below that, as a character reference is; that way was not measured.
+     */
+    private fun controlFootprint(req: Request): Footprint {
+        val alone = (CONTROL_BASE + SNAPREF_PER_MP * req.width.toLong() * req.height / 1_000_000.0).toLong()
+        // ⚠ Beside a character: the larger of the two, plus the control's weights. Not measured whole; at budget 2 it drew one
+        // in 56 s with 4.4 GB still free (S25, 1024x1024, 2026-12-27, `engine-host-1227`).
+        val whole = if (req.snapRef > 0) maxOf(alone, snapRefFootprint(req).whole ?: 0L) + CONTROL_WEIGHTS else alone
+        return Footprint(whole, listOf(SNAPREF_BUDGET to 0L))
+    }
+
+    private const val CONTROL_BASE = 4_500_000_000.0
+    private const val CONTROL_WEIGHTS = 595_906_144L
 
     private const val SNAPREF_BASE = 4_100_000_000.0
     private const val SNAPREF_PER_MP = 500_000_000.0

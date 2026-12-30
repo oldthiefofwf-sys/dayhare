@@ -407,6 +407,8 @@ data class Recipe(
      * compatibility"). It is not on the Flows page, nor offered by Use and Send to; the API, drafts and saved flows still know it.
      */
     val legacy: Boolean = false,
+    /** ⭐ The one line that stays on its card, what a run costs; [aboutRes] is behind the (i) (the user, 2026-12-28). */
+    @androidx.annotation.StringRes val costRes: Int? = null,
 ) {
 
     /** ⭐ What this flow says of itself on this phone. */
@@ -496,10 +498,13 @@ private val SWAP_MODELS = { com.abrah.nightmare.ModelCatalog.all.filter { it.fam
 data class SwapFlow(val recipe: Recipe, val takesPicture: Boolean, val current: Boolean)
 
 fun Recipe.runsOn(spec: com.abrah.nightmare.ModelSpec): Boolean {
-    if (!usesCheckpoint || !offeredPerModel) return false
     // ⭐ A background remover runs Remove background and nothing else; no picture model runs that one ([ModelSpec.matte]).
-    if (spec.matte != (id == REMOVE_BG || id == COMFY_CUTOUT)) return false
+    val cuts = id == REMOVE_BG || id == COMFY_CUTOUT
+    if (spec.matte || cuts) return spec.matte && cuts
+    if (!usesCheckpoint || !offeredPerModel) return false
     if (!servesFamily(spec.family)) return false
+    // ⭐ A character on MOSS-Image needs a newer chip than the flow, which Anima opens ([com.abrah.nightmare.MossSnapRef.MIN_ARCH]).
+    if (id == SNAPREF && spec.family == com.abrah.nightmare.Family.MOSS && !mossCharacterHere()) return false
     val nodes = build().graph.nodes
     val wantsMask = nodes.any {
         (com.abrah.nightmare.NODE_TYPES[it.type] as? com.abrah.nightmare.SdSampler)?.inpaint == true || it.type in COMFY_MASKED
@@ -508,6 +513,8 @@ fun Recipe.runsOn(spec: com.abrah.nightmare.ModelSpec): Boolean {
     if (nodes.any { it.type == COMFY_LORA_NODE } && !com.abrah.nightmare.api.ApiCore.takesLoras(spec)) return false
     // ⭐ A Fill model runs only where there is a mask ([ModelSpec.fill], GitHub #183).
     if (spec.fill && !wantsMask) return false
+    // ⭐ ...and never a model that makes pictures from a prompt alone on this chip ([com.abrah.nightmare.ModelSpec.textOnlyOn], GitHub #226).
+    if (wantsMask && spec.textOnlyOn(com.abrah.nightmare.DeviceProbe.caps())) return false
     return !wantsMask || com.abrah.nightmare.SdSampler.canInpaint(spec.family)
 }
 
@@ -639,27 +646,26 @@ private val OWN_NODE_RECIPES: List<Recipe> = listOf(
         labelRes = R.string.flow_flux_edit_name,
         aboutRes = R.string.flow_flux_edit_about,
     ),
-    // ⭐ Remove background (RMBG 3.0, GitHub #136): Fibo 2.0 Edit Turbo's cost (4 steps of an 8B on the Fibo engine),
-    // so it sits with the edit it is made from. Its model is fixed; Use on RMBG 3.0 offers only this.
+    // ⭐ Remove background: BiRefNet on the CPU, any phone ([com.abrah.nightmare.segment.CutoutNode]), or RMBG 3.0 (GitHub #136) where
+    // that is the one installed. Its model is its own; Use on RMBG 3.0 offers only this, and opens it on that.
     Recipe(
         REMOVE_BG, "Remove background",
-        "A photo with its background made transparent, saved as a PNG. Hair and soft edges stay soft. " +
-            "RMBG 3.0 by Bria, on an 8 Gen 3 or newer.",
+        "A photo with its background made transparent, saved as a PNG. Hair and soft edges stay soft. Works on any phone, in a few seconds on an 8 Elite.",
         ::removeBgWorkflow,
-        families = setOf(com.abrah.nightmare.Family.FIBO2),
-        minArch = com.abrah.nightmare.ModelCatalog.DIT_GGML_MIN_ARCH,
+        usesCheckpoint = false,
+        anyChip = true,
         section = EDIT,
         labelRes = R.string.flow_remove_bg_name,
         aboutRes = R.string.flow_remove_bg_about,
     ),
-    // ⭐⭐ A character from one picture (SnapRef v3 on Anima, GitHub #182), from the 8 Gen 2;
-    // after the two edits. ⚠ Not in the other build flavour ([RECIPES] drops it): the adapter is non-commercial.
+    // ⭐⭐ A character from one picture (SnapRef v3 on Anima, GitHub #182, from the 8 Gen 2, and v4 on MOSS-Image, from the 8 Elite);
+    // after the two edits. ⚠ Not in the other build flavour ([RECIPES] drops it): Anima's adapter is non-commercial.
     Recipe(
         SNAPREF, "Character from one picture",
-        "Draw the character of your picture in a new scene, with Anima and SnapRef. Hair and face hold; the outfit can " +
+        "Draw the character of your picture in a new scene, with Anima or MOSS-Image and SnapRef. Hair and face hold; the outfit can " +
             "change, so describe it in the prompt.",
         ::snapRefWorkflow,
-        families = setOf(com.abrah.nightmare.Family.ANIMA_DIT),
+        families = setOf(com.abrah.nightmare.Family.ANIMA_DIT, com.abrah.nightmare.Family.MOSS),
         minArch = com.abrah.nightmare.SnapRef.MIN_ARCH,
         section = EDIT,
         labelRes = R.string.flow_snapref_name,
@@ -709,6 +715,7 @@ private val OWN_NODE_RECIPES: List<Recipe> = listOf(
         section = VIDEO,
         labelRes = R.string.flow_h3ref_name,
         aboutRes = R.string.flow_h3ref_about,
+        costRes = R.string.flow_h3ref_cost,
     ),
     // ⭐⭐ Text to video on Wan 2.2 14B: the picture model in the top bar makes the first frame, the 14B animates it
     // (the user's call, 2026-10-25: one 14B download, its image to video experts, not two 17 GB pairs). After the
@@ -785,11 +792,11 @@ private val COMFY_RECIPES: List<Recipe> = listOf(
         R.string.flow_comfy_inpaint_about, ::comfyInpaintWorkflow,
     ),
     inComfy(
-        COMFY_CONTROL, "swap_t2i", "Canny finds the edges of your photo and the ControlNet holds the picture to them. For the SD 1.5 and SDXL Swap models.",
+        COMFY_CONTROL, "swap_t2i", "The new picture keeps to the shapes of your photo: by its edges (Canny) on SD 1.5 and SDXL Swap models, by its depth on Anima 2B.",
         R.string.flow_comfy_control_about, ::comfyControlNetWorkflow,
     ).copy(
-        label = "ControlNet: a photo's outlines", labelRes = R.string.flow_comfy_control_name, families = CONTROL_FAMILIES, section = PICTURES,
-        models = { com.abrah.nightmare.ModelCatalog.all.filter { it.family in CONTROL_FAMILIES } },
+        label = "ControlNet: a photo's shapes", labelRes = R.string.flow_comfy_control_name, families = CONTROL_FAMILIES, section = PICTURES,
+        models = { com.abrah.nightmare.ModelCatalog.all.filter(::steerable) },
     ),
     inComfy(
         COMFY_UPSCALE, "upscale", "Load Upscale Model and Upscale Image (using Model): 4 times as large, up to 4096 on the long side.",
@@ -832,6 +839,10 @@ private val COMFY_RECIPES: List<Recipe> = listOf(
         COMFY_MUSIC, MUSIC, "A song by ACE-Step 1.5: the style goes in tags, the words in lyrics. Save Audio keeps it in Results.",
         R.string.flow_comfy_music_about, { comfyMusicWorkflow() },
     ),
+    inComfy(
+        COMFY_MUSIC_FLASH, MUSIC, "A song by ACE-Music V1 Flash, which sings in 30 languages: the style goes in caption, the words in lyrics. It plans the tempo and the key itself.",
+        R.string.flow_comfy_music_flash_about, ::comfyFlashWorkflow,
+    ).copy(label = "Music: ACE-Music V1 Flash", labelRes = R.string.flow_comfy_music_flash_name, minArch = com.abrah.nightmare.music.MusicModel.FLASH_MIN_ARCH),
 )
 
 /**
@@ -1173,21 +1184,39 @@ fun fluxEditWorkflow(): Workflow {
 internal const val SNAPREF_PROMPT =
     "masterpiece, best quality, score_7, safe, solo, full body, standing, looking at viewer, smile, park, trees, path, day, blue sky, sunlight"
 
+/** ⭐ …and for MOSS-Image, which reads sentences: what the picture is made like comes first, as in its own prompts. */
+private const val SNAPREF_PROMPT_MOSS =
+    "Illustration, full body view of one person standing in a park on a sunny day and smiling at the viewer, trees and a path behind, detailed background."
+
+/** ⚠ An unknown chip counts as able, as [Recipe.runsOnDevice] has it. */
+private fun mossCharacterHere(caps: com.abrah.nightmare.DeviceProbe.Caps = com.abrah.nightmare.DeviceProbe.caps()): Boolean =
+    !caps.known || com.abrah.nightmare.SnapRef.runsOn(caps, family = com.abrah.nightmare.Family.MOSS)
+
+/** ⭐ The family [snapRefWorkflow] opens with: the selected model's where it can, else one that is installed, Anima first. */
+private fun characterFamily(): com.abrah.nightmare.Family {
+    val anima = com.abrah.nightmare.Family.ANIMA_DIT
+    val can = if (mossCharacterHere()) listOf(anima, com.abrah.nightmare.Family.MOSS) else listOf(anima)
+    return SelectedModel.spec.family.takeIf { it in can }
+        ?: can.firstOrNull { f -> ModelCatalog.installedIds.any { ModelCatalog.byId(it)?.family == f } }
+        ?: anima
+}
+
 /**
- * ⭐ [SNAPREF]: the prompt and a picture on Anima's `reference` ([com.abrah.nightmare.SnapRef]), so it is text to image with
+ * ⭐ [SNAPREF]: the prompt and a picture on Anima's or MOSS-Image's `reference` ([com.abrah.nightmare.SnapRef]), so it is text to image with
  * the picture's character in it. ⚠ Its own prompt, never the selected model's: that one names a subject ("a cat on grass",
  * a hair colour), which fights the picture's character.
  */
 fun snapRefWorkflow(): Workflow {
-    val anima = com.abrah.nightmare.Family.ANIMA_DIT
+    val family = characterFamily()
+    val scene = if (family == com.abrah.nightmare.Family.MOSS) SNAPREF_PROMPT_MOSS else SNAPREF_PROMPT
     return Workflow(
         Graph(
             listOf(
-                Node("prompt", "core.prompt", params = mapOf("prompt" to SNAPREF_PROMPT, "negative" to anima.negative)),
+                Node("prompt", "core.prompt", params = mapOf("prompt" to scene, "negative" to family.negative)),
                 Node("image", "core.image", params = mapOf("uri" to "")),
                 Node(
-                    "character", samplerType(family = anima),
-                    params = ctxKeyParams(want = anima) + mapOf("seed" to "0"),
+                    "character", samplerType(family = family),
+                    params = ctxKeyParams(want = family) + mapOf("seed" to "0"),
                     inputs = sources("prompt" to "prompt", "reference" to "image"),
                 ),
                 Node("output", "core.output", inputs = sources("media" to "character")),
@@ -1198,10 +1227,22 @@ fun snapRefWorkflow(): Workflow {
 }
 
 /**
- * ⭐ [REMOVE_BG]: a picture through the edit sampler on RMBG 3.0, whose matte becomes its alpha ([com.abrah.nightmare.Matte]).
- * No prompt node: the model takes only Bria's fixed instruction ([com.abrah.nightmare.ModelSpec.matte]).
+ * ⭐ [REMOVE_BG]: a picture through BiRefNet ([com.abrah.nightmare.segment.CutoutNode]), or with [rmbg] through the edit sampler on
+ * RMBG 3.0, whose matte becomes its alpha ([com.abrah.nightmare.Matte]). No prompt node: that model takes only Bria's fixed instruction ([com.abrah.nightmare.ModelSpec.matte]).
  */
-fun removeBgWorkflow(): Workflow {
+fun removeBgWorkflow(): Workflow = removeBgWorkflow(com.abrah.nightmare.segment.Cutout.rmbgInstead())
+
+fun removeBgWorkflow(rmbg: Boolean): Workflow {
+    if (!rmbg) return Workflow(
+        Graph(
+            listOf(
+                Node("image", "core.image", params = mapOf("uri" to "")),
+                Node("cutout", com.abrah.nightmare.segment.CutoutNode.name, inputs = sources("image" to "image")),
+                Node("output", "core.output", inputs = sources("media" to "cutout")),
+            )
+        ),
+        flowLayout("image", "cutout", "output"),
+    )
     val spec = ModelCatalog.byId(ModelCatalog.RMBG3)!!
     val res = spec.bornAt
     return Workflow(

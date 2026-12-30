@@ -89,14 +89,16 @@ object H3Node : NodeType {
             step = WanVideoNode.H3.grid, hintRes = R.string.hint_h3_size),
         Widget("height", "int", DEFAULT_H.toString(), WanVideoNode.H3.minSide.toDouble(), WanVideoNode.H3.maxSide.toDouble(),
             step = WanVideoNode.H3.grid),
-        Widget("seed", "int", "0", hintRes = R.string.hint_seed_clip),
-        Widget("seconds", "string", label(framesFor(DEFAULT_SECONDS)), options = LENGTH_LABELS, hintRes = R.string.hint_h3_seconds),
+        Widget("seed", "int", "0", hintRes = R.string.hint_seed),
+        Widget("seconds", "string", label(framesFor(DEFAULT_SECONDS)), options = LENGTH_LABELS, hintRes = R.string.hint_h3_seconds, noteRes = R.string.hint_h3_seconds_short),
         // ⭐ Every video node's (the user, 2026-10-29): the soundtrack keeps its length, so it stays in sync.
         Widget(WanVideoNode.SMOOTH, "bool", "false", hintRes = R.string.hint_wan_smooth),
         // ⭐ Parts (the user, 2026-10-30): each part starts on the last frame of the one before, as Wan's, now that a
         // wired picture works as H3's first frame; the soundtracks join with the frames. Then the framing of a wired picture.
         // ⭐ LoRAs since 1.6.269 (a tester's ask): CivitAI's H3 LoRAs bind ([WanVideoNode.runClip]).
     ) + WanVideoNode.widgets.filter { it.name in WanParts.KNOBS || it.name in FRAMING || it.name == com.abrah.nightmare.SdSampler.LORAS }
+        // ⭐ Its later parts repeat five frames where Wan's repeat one ([WanParts.HELD]).
+        .map { if (it.name == WanParts.PARTS && WanParts.goesOn(name)) it.copy(hintRes = R.string.hint_h3_parts) else it }
 
     private val FRAMING = setOf("x", "y", "w", "h")
 

@@ -18,6 +18,8 @@ import org.json.JSONObject
  * | `GET`/`POST /sdapi/v1/options` | `sd_model_checkpoint`: the model the next txt2img uses |
  * | `GET /sdapi/v1/samplers` | the SD sampler names |
  * | `GET /sdapi/v1/progress` | the running render's step fraction |
+ * | `POST /sdapi/v1/interrupt` | stops everything, as `POST /cancel` |
+ * | `POST /sdapi/v1/skip` | ends the picture being drawn and keeps it ([com.abrah.nightmare.FinishNow]); the rest go on |
  * | `GET /sdapi/v1/loras` | the installed LoRAs, by the name a `<lora:name:0.8>` in the prompt takes |
  *
  * ⚠ Lenient where `/run` is strict, on purpose: an A1111 client sends ITS defaults (a sampler this family lacks,
@@ -25,7 +27,7 @@ import org.json.JSONObject
  * own; a size becomes the nearest the model renders. `info` says what actually ran, and in `warnings` what was left out:
  * a `<lora:…>` that is not installed is skipped and the picture made without it.
  */
-class A1111(private val core: ApiCore) {
+class A1111(private val core: ApiCore, private val stop: () -> Unit = {}) {
 
     /** The model `sd_model_checkpoint` named over `/options`; null = the app's selected one. */
     @Volatile
@@ -52,7 +54,10 @@ class A1111(private val core: ApiCore) {
             method == "GET" && call == "samplers" -> res.json(200, samplers().toString())
             method == "GET" && call == "loras" -> res.json(200, loras().toString())
             method == "GET" && call == "progress" -> res.json(200, progressNow().toString())
-            else -> throw ApiError(404, "no such endpoint: /sdapi/v1/$call. This app answers txt2img, sd-models, options, samplers, loras, progress")
+            method == "POST" && call == "interrupt" -> { stop(); res.json(200, "{}") }
+            // ⚠ As A1111: 200 whether or not a picture was there to end.
+            method == "POST" && call == "skip" -> { kotlinx.coroutines.runBlocking { com.abrah.nightmare.FinishNow.ask() }; res.json(200, "{}") }
+            else -> throw ApiError(404, "no such endpoint: /sdapi/v1/$call. This app answers txt2img, sd-models, options, samplers, loras, progress, interrupt, skip")
         }
     }
 
@@ -96,7 +101,7 @@ class A1111(private val core: ApiCore) {
     /** ⚠ A1111 titles look like `name.safetensors [hash]`: matched on the id inside. */
     private fun modelNamed(title: String): ModelSpec {
         val bare = title.substringBefore(" [").substringBeforeLast(".safetensors").trim()
-        return imageModels().firstOrNull { it.id == bare || it.label == bare }
+        return named(imageModels(), bare)
             ?: throw ApiError(400, "no installed model \"$title\". GET /sdapi/v1/sd-models lists them")
     }
 
@@ -170,7 +175,8 @@ class A1111(private val core: ApiCore) {
         // ⭐ A1111's variation seed, where the model takes one (not a DiT, backend 037).
         val strength = o.optDouble("subseed_strength", 0.0)
         if (strength > 0.0 && !spec.isDit) {
-            out["subseed"] = o.optLong("subseed", -1L).takeIf { it >= 0 }?.toString() ?: kotlin.random.Random.nextInt(1, Int.MAX_VALUE).toString()
+            // ⚠ 0 is random here ([com.abrah.nightmare.rollsVariationSeed]): rolled now, so the answer names the one that was used.
+            out["subseed"] = o.optLong("subseed", -1L).takeIf { it > 0 }?.toString() ?: kotlin.random.Random.nextInt(1, Int.MAX_VALUE).toString()
             out["subseed_strength"] = strength.coerceIn(0.0, 1.0).toString()
         }
         samplerFor(spec, o.optString("sampler_name").ifBlank { o.optString("sampler_index") }, o.optString("scheduler"))
@@ -190,6 +196,22 @@ class A1111(private val core: ApiCore) {
     }
 
     companion object {
+        /** ⚠ Names a model had in an earlier version: a program set to one of them got error 400 after the update. */
+        internal val OLD_NAMES = mapOf(
+            "MOSS-Image SFT (8 steps)" to com.abrah.nightmare.HexAnima.MOSS_ID,
+            "MOSS-Image SFT Q8_0 (8 steps, cleaner detail)" to com.abrah.nightmare.HexAnima.MOSS_Q8_ID,
+            // ⭐ Until 1.6.491.
+            "MOSS-Image SFT (4 steps)" to com.abrah.nightmare.MossModes.FOUR,
+            "MOSS-Image SFT (6 to 8 steps)" to com.abrah.nightmare.MossModes.SIX,
+            "MOSS-Image SFT (Full, 50 steps)" to com.abrah.nightmare.MossModes.FULL,
+            "MOSS-Image SFT Fast (4 steps)" to com.abrah.nightmare.MossModes.FAST,
+            "MOSS-Image SFT Q8_0 (6 to 8 steps, cleaner detail)" to com.abrah.nightmare.HexAnima.MOSS_Q8_ID,
+        )
+
+        /** ⚠ Pure: the one of [models] that [name] means: its id, today's name, or an older one. */
+        internal fun named(models: List<ModelSpec>, name: String): ModelSpec? =
+            models.firstOrNull { it.id == name || it.label == name } ?: OLD_NAMES[name]?.let { id -> models.firstOrNull { it.id == id } }
+
         /** ⚠ Pure: what the picture was made with. [runner]: HexAnima's MOSS one, which reads fewer ([HexMossKnobs.told]). */
         internal fun used(ran: Map<String, String>, runner: Boolean) = JSONObject(com.abrah.nightmare.HexMossKnobs.told(ran, runner).let { t ->
             // ⚠ This picture was made just now, so a 7 ran as 8 ([com.abrah.nightmare.HexMossKnobs.settled]).

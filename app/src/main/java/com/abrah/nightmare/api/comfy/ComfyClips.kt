@@ -56,11 +56,14 @@ class VideoV(val film: FilmV)
 /** ⭐ A music model. It has none of a picture model's settings, so it is not a [ModelV]. */
 data class SongModelV(val song: ComfySong, val loras: List<LoraUse> = emptyList()) : Moving
 
-/** ⭐ A music model as the loaders list it. [id] is what the app's Music node calls it. */
-data class ComfySong(val id: String, val name: String, val label: String, val loras: Boolean)
+/** ⭐ A music model as the loaders list it. [id] is what the app's Music node calls it. [flash]: ACE-Music V1 Flash, one file with its own CLIP and VAE and nodes of its own. */
+data class ComfySong(val id: String, val name: String, val label: String, val loras: Boolean, val flash: Boolean = false)
 
-/** What a song's prompt node says beside the style. */
-class SongWords(val lyrics: String, val bpm: Int, val key: String, val language: String, val planner: Boolean)
+/** What a song's prompt node says beside the style. [flash] is what Flash's own says. */
+class SongWords(val lyrics: String, val bpm: Int, val key: String, val language: String, val planner: Boolean, val flash: FlashWords? = null)
+
+/** ⭐ ACE-Music V1 Flash: the length the words are set to, whether it writes a score first, and the seeds of the nodes that write. */
+class FlashWords(val seconds: Double, val score: Boolean, val seeds: List<Long>)
 
 /** ⭐ An empty clip: its size, its length in frames, and what it is to start from or follow. */
 class VideoLatent(w: Int, h: Int, val frames: Int, val by: String, val start: ImageV? = null, val reference: ImageV? = null, val control: FilmV? = null) : LatentV(1, w, h, null), Moving {
@@ -97,7 +100,7 @@ class ClipJob(
 /** ⭐ One song, every setting decided. */
 class SongJob(
     val song: ComfySong, val loras: List<LoraUse>, val style: String, val lyrics: String, val seconds: Int, val bpm: Int, val key: String, val language: String,
-    val planner: Boolean, val steps: Int, val seed: Int, val mp3: Boolean,
+    val planner: Boolean, val steps: Int, val seed: Int, val mp3: Boolean, /** Flash's. */ val score: Boolean = false, val sampler: String = "",
 )
 
 /**
@@ -181,6 +184,7 @@ internal object ComfyClips {
     private fun clips(p: PlanNode, label: String, mine: ComfyPart?, clip: ClipV?, owner: String, input: String) {
         if (clip == null || clip.owner?.id == owner) return
         val phone = p.planner.phone
+        clip.song?.let { p.fail(input, "the text encoder of ${it.label} is not $label's", mine?.let { m -> "clip_name: \"${named(phone, m)}\"" }) }
         try {
             if (clip.owner != null) own(phone, label, mine, phone.partsOf(clip.owner, PartKind.CLIP)?.files.orEmpty(), false, clip.from, "clip_name")
             else for (part in clip.parts) own(phone, label, mine, part.files, part.any, clip.from, "clip_name")
@@ -189,6 +193,7 @@ internal object ComfyClips {
 
     /** A check of the VAE that decodes: [sound] is the audio one. */
     private fun decoder(phone: ComfyPhone, label: String, mine: ComfyPart?, owner: String): (VaeV, Boolean) -> Unit = { vae, sound ->
+        vae.song?.let { throw Unfit("the VAE of ${it.label} is not $label's", mine?.let { m -> "vae_name: \"${named(phone, m)}\"" }) }
         if (vae.owner?.id != owner) {
             val fits = mine?.copy(files = mine.files.filter { (it.sign in SOUNDS) == sound })?.takeIf { it.files.isNotEmpty() }
             own(phone, label, fits, vae.owner?.let { phone.partsOf(it, PartKind.VAE)?.files } ?: vae.part?.files.orEmpty(), vae.part?.any == true, vae.from, "vae_name")
@@ -301,6 +306,9 @@ internal object ComfyClips {
     const val SONG_LATENT = "EmptyAceStep1.5LatentAudio"
     const val SONG_PROMPT = "TextEncodeAceStepAudio1.5"
     const val SONG_STEPS = MusicAudio.STEPS
+    const val FLASH_LATENT = "EmptyAceMusicFlashLatentAudio"
+    const val FLASH_PROMPT = "TextEncodeAceMusicFlash"
+    const val FLASH_SCORE = "AceMusicFlashGenerateABC"
     private const val SONG_MIN = 5
     private val SONG_MAX = MusicNode.LENGTHS.last().toInt()
 
@@ -312,6 +320,7 @@ internal object ComfyClips {
         val words = said.song
         val mine = phone.songParts(PartKind.CLIP)
         clips(p, label, mine, said.clip, m.song.id, "positive")
+        if (words?.flash != null) p.fail("positive", "$FLASH_PROMPT writes for ACE-Music V1 Flash, and this is $label", SONG_PROMPT)
         if (words == null) p.note("a plain prompt says only the style: the song has no words. $SONG_PROMPT takes the lyrics, the tempo and the key", "positive")
         val steps = p.int("steps")
         val own = steps.coerceAtMost(MusicAudio.STEPS_MAX)
@@ -330,6 +339,45 @@ internal object ComfyClips {
             )
         }
         return SampledClip(film, label, decoder(phone, label, phone.songParts(PartKind.VAE), m.song.id))
+    }
+
+    /** ⭐⭐ KSampler on ACE-Music V1 Flash: the tune is written by the prompt node in ComfyUI and by the engine here, in the same run as the sound. */
+    fun flash(p: PlanNode, m: SongModelV): LatentV {
+        val lat = p.latent("latent_image") as? SongLatent ?: p.fail("latent_image", "${m.song.label} makes songs, and this latent is no song's", FLASH_LATENT)
+        if (abs(p.float("cfg") - 1.0) > 0.01) p.note("${m.song.label} is distilled: it runs at cfg 1.0", "cfg")
+        if (p.float("denoise") < 1.0) p.note("denoise is taken as 1.0: a song is always made from nothing", "denoise")
+        return flash(p, m, "positive", lat.seconds, p.str("sampler_name"), "sampler_name")
+    }
+
+    /** …and on the sampler ComfyUI had for it at first, SampleAceMusicFlash, which takes the length from the prompt node. */
+    fun flash(p: PlanNode, m: SongModelV, saidIn: String, asked: Double?, sampler: String, samplerIn: String): LatentV {
+        val label = m.song.label
+        val said = p.cond(saidIn)
+        val words = said.song
+        val more = words?.flash
+        if (words != null && more == null) p.fail(saidIn, "$SONG_PROMPT writes for ACE-Step 1.5, and this is $label", FLASH_PROMPT)
+        if (said.clip != null && said.clip.song?.id != m.song.id) p.fail(saidIn, "the text encoder ${said.clip.from} is not $label's", "the CLIP of the CheckpointLoaderSimple that loads \"${m.song.name}\"")
+        if (words == null) p.note("a plain prompt says only the style: the song has no words. $FLASH_PROMPT takes the lyrics", saidIn)
+        val style = if (said.zeroed) "" else said.text
+        if (style.isBlank()) p.fail(saidIn, "there is no description of the song: $label makes none without", "caption: the style, the instruments, the voice and the mood")
+        val steps = p.int("steps")
+        val own = steps.coerceAtMost(MusicAudio.STEPS_MAX)
+        if (own != steps) p.note("$own steps, not $steps: the most the engine runs", "steps")
+        val runs = sampler.takeIf { it in ComfySamplers.FLASH } ?: MusicAudio.FLASH_SAMPLER.also { p.note("$label runs ab3 or euler: $it is used, not $sampler", samplerIn) }
+        // ⚠ One length here: the words are set to it, and the sound is as long as they are.
+        val length = more?.seconds ?: asked ?: SONG_MAX.toDouble()
+        val seconds = length.roundToInt().coerceIn(SONG_MIN, SONG_MAX)
+        if (abs(seconds - length) >= 1) p.note("$seconds s, not ${ComfySample.num(length)}: the phone makes $SONG_MIN to $SONG_MAX s", saidIn)
+        else if (asked != null && abs(asked - length) >= 1) p.note("$seconds s, the length the words are set to, not the latent's ${ComfySample.num(asked)}: wire $FLASH_PROMPT's seconds into $FLASH_LATENT", "latent_image")
+        loras(p, label, m.loras, m.song.loras, LoraLibrary.Base.ACE, emptyList())
+        // ⭐ One seed in the engine, for the tune and the sound: the same in every node it is that one, else a number that changes with any of them.
+        val seed = ComfySample.seed((listOf(p.long("seed")) + more?.seeds.orEmpty()).let { s -> if (s.distinct().size == 1) s[0] else s.reduce { a, b -> a * 31 + b } })
+        val film = FilmV(p.id, 0, 0, 0, 0.0, true) { x ->
+            x.phone.song(SongJob(m.song, emptyList(), style, words?.lyrics.orEmpty(), seconds, 0, "", "", true, own, seed, mp3, more?.score == true, runs), x.on)
+        }
+        return SampledClip(film, label) { vae, _ ->
+            if (vae.song?.id != m.song.id) throw Unfit("the VAE ${vae.from} is not $label's", "the VAE of the CheckpointLoaderSimple that loads \"${m.song.name}\"")
+        }
     }
 
     // ---- as flows of the app's own nodes -----------------------------------------------------------------------------
@@ -361,7 +409,10 @@ internal object ComfyClips {
                 MusicNode.MODEL to job.song.id, MusicNode.LYRICS to job.lyrics, MusicNode.SECONDS to "${job.seconds}", MusicNode.BPM to "${job.bpm}",
                 MusicNode.KEY to job.key.ifBlank { MusicAudio.AUTO_KEY }, MusicNode.LANGUAGE to job.language, "seed" to "${job.seed}", MusicNode.PLANNER to "${job.planner}", MusicNode.STEPS to "${job.steps}",
                 MusicNode.MP3 to "${job.mp3}",
-            ).also { if (job.loras.isNotEmpty()) it[SdSampler.LORAS] = written(job.loras) },
+            ).also {
+                if (job.loras.isNotEmpty()) it[SdSampler.LORAS] = written(job.loras)
+                if (job.song.flash) { it[MusicNode.FLASH_SCORE] = "${job.score}"; it[MusicNode.FLASH_SAMPLER] = job.sampler }
+            },
             mapOf("prompt" to Source("prompt", "prompt")),
         ),
     ))

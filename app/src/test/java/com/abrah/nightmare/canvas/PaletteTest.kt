@@ -43,10 +43,17 @@ class PaletteTest {
      * registered and this list is what guards the retirement.
      */
     @Test fun commonHoldsTheAgnosticNodes() = assertEquals(
-        // ⭐ 2026-10-15: the Video node (Motion transfer's driving clip) joined them; 2026-10-21 Face edit and Animate portrait (no checkpoint).
-        listOf("core.image", "core.prompt", "core.video", "core.output", "face.animate", "face.edit"),
+        // ⭐ 2026-10-15: the Video node (Motion transfer's driving clip) joined them; 2026-10-21 Face edit and Animate portrait (no checkpoint);
+        // 2026-12-26 Remove background (BiRefNet, no checkpoint either).
+        listOf("core.image", "core.prompt", "core.video", "core.output", "face.animate", "face.edit", "segment.cutout"),
         sections.getValue("common").map { it.single().name },
     )
+
+    /** ⚠ Remove background stood in English in every language: its card was not in the two lists of names. */
+    @Test fun everyCommonCardIsTranslated() {
+        for (type in sections.getValue("common").flatten()) assertTrue("${type.name} has no translated name", paletteNameRes(type) != null)
+        assertTrue(paletteAboutRes(com.abrah.nightmare.segment.CutoutNode) != null)
+    }
 
     /**
      * ⚠⚠ **`image.upscale` is DELETED, not hidden** — it is out of
@@ -87,7 +94,7 @@ class PaletteTest {
         val generate = sections.getValue("generate")
         val sd = generate.single { card -> card.any { it.name == SdSampler.SDXL.name } }
         assertEquals(
-            listOf("sd15.sample", "sd15swap.sample", "sdxl.sample", "sdxlswap.sample", "anima.sample", "flux2.sample", "zimage.sample", "qwen21.sample", "krea2.sample", "animadit.sample", "iris.sample", "moss.sample", "ideogram.sample", "flux3.sample", "flux1.sample", "fibo2.sample", "h3image.sample"),
+            listOf("sd15.sample", "sd15swap.sample", "sdxl.sample", "sdxlswap.sample", "anima.sample", "flux2.sample", "zimage.sample", "qwen21.sample", "krea2.sample", "animadit.sample", "moss.sample", "ideogram.sample", "flux3.sample", "flux1.sample", "fibo2.sample", "h3image.sample"),
             sd.map { it.name },
         )
     }

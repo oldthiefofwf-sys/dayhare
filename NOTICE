@@ -14,8 +14,10 @@ THIS COPY IS MODIFIED
 ---------------------
 
 This is not a release of Nightmare Mobile and not made by its author. It is
-an adapted copy of https://github.com/AbrahamPaulJ/nightmare-mobile at commit
-29c37713cacf8cd368628ee5ea6117244d4091f9 (v1.6.487), under the same licence.
+an adapted copy of https://github.com/AbrahamPaulJ/nightmare-mobile, under the
+same licence: begun at commit 29c37713cacf8cd368628ee5ea6117244d4091f9 (v1.6.487)
+and since 2026-12-30 level with v1.6.492 (commit 7738d2ed), whose changes are
+taken over as they are where the list below does not say otherwise.
 Changes made since 2026-12-26:
 
     - The tools of the in-app chat can be called over the Local API
@@ -87,6 +89,18 @@ Changes made since 2026-12-26:
       workflows started by hand only, the original's funding links and issue
       form left out, a signing key of its own. The licence texts of what is in
       the APK are in licenses/THIRD_PARTY.txt and in the app, under About.
+    - With v1.6.492 (2026-12-30): its ControlNet for Anima and its BiRefNet
+      background remover are also reached through the ComfyUI nodes (Load
+      ControlNet Model, Apply ControlNet with its end_percent, Load Background
+      Removal Model), and its "Finish now" is on the Create page and at
+      POST /sdapi/v1/skip. Its GitHub workflows start by hand only here.
+    - ACE-Music V1 Flash, which the original runs from its own Music node, is
+      also reached through ComfyUI's nodes for it (2026-12-30): Load
+      Checkpoint, ACE Music Flash Generate Music and Generate ABC, KSampler.
+      Written for this app from the names and settings of ComfyUI's nodes; it
+      holds none of ComfyUI's code. The engine is the original's, unchanged;
+      two options it already had (a score first, the Euler sampler) are now
+      passed to it when a node asks for them.
 
 
 ATTRIBUTION
@@ -211,6 +225,25 @@ Realistic upscaler)
     with credit, at https://huggingface.co/AbrahamPJ/nightmare-upscalers.
     Downloaded by the app at the user's request; not included here.
 
+WinkyUpscaler 2 (the Detailed weights)
+    Copyright 2026 Luca Castelli (zyromay / Winky, https://getwinky.me)
+    https://github.com/zyromay/WinkyUpscaler-2
+    Apache License 2.0 (https://www.apache.org/licenses/LICENSE-2.0).
+    Changed: converted to Qualcomm context binaries with 8-bit weights, and
+    the enlarged copy of the picture inside the network is padded by the
+    resize itself. Hosted, with the licence and this notice, at
+    https://huggingface.co/AbrahamPJ/nightmare-upscalers.
+    Downloaded by the app at the user's request; not included here.
+
+Kandinsky ImageSR 2.0 Flash (the Kandinsky 4x upscaler)
+    Kandinsky Lab
+    https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0-Flash
+    https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0-Flash-GGUF
+    MIT licensed. The authors' own Q8_0 GGUF, run by this project's port to the DiT
+    engine (backend-patches/dit/310). Its pictures are read and written by taef1
+    (madebyollin, MIT, https://huggingface.co/madebyollin/taef1). Both downloaded
+    unchanged from their authors' pages at the user's request; not included here.
+
 Neodragon
     Qualcomm AI Research
     https://huggingface.co/Qualcomm-AI-Research/Neodragon
@@ -251,7 +284,8 @@ DiT engine (libdit_engine.so and its Hexagon skels)
     app; the skels ship in the APK. The 8 Gen 1 (v69) and 8 Elite Gen 6 (v85) skels
     are built by this project from the same sources (backend-patches/dit/033, 034;
     v85 with Hexagon SDK 6.7, as local-dream v3.0.0-alpha.6 does). Runs FLUX.2 Klein 4B and 9B, Z-Image Turbo,
-    Qwen Image 2.1, Krea 2 Turbo, Iris 3B Turbo, Anima, MOSS-Image, Ideogram 4 and Fibo 2.0 on the NPU. Not included in this repository.
+    Qwen Image 2.1, Krea 2 Turbo, Anima, MOSS-Image, Ideogram 4 and Fibo 2.0 on the NPU, and the
+    Kandinsky upscaler. Not included in this repository.
 
 DiT engine, GPU variant (OpenCL on Adreno)
     The engine above built with ggml's OpenCL backend and its Adreno kernels (Qualcomm,
@@ -309,7 +343,7 @@ acestep.cpp
     https://github.com/ServeurpersoCom/acestep.cpp
     MIT licensed. The Music engine (ace-synth, ace-lm), built with ggml's Hexagon
     backend and this project's patches (thread count, per-part device, NPU sine,
-    MLP scale), bundled in the APK.
+    MLP scale), downloaded by the app at the first use of Music.
     Its MP3 encoder (mp3enc, MIT) is also compiled into the app, unchanged, for the
     music models whose engine writes WAV only.
 
@@ -318,7 +352,7 @@ yue2.cpp
     https://github.com/ServeurpersoCom/yue2.cpp
     MIT licensed. YuE2's engine (yue-synth) and its transcriber for covers
     (yue-transcribe), built the same way with this project's patches (thread
-    count, live preview), bundled in the APK.
+    count, live preview), downloaded with the Music engine.
 
 audio.cpp
     Copyright 2026 ShugoAI LLC
@@ -326,12 +360,13 @@ audio.cpp
     Apache License 2.0. ACE-Music V1 Flash's engine (the ace_music family's CLI),
     built with ggml's Hexagon backend and this project's patches (each module on its
     own device with a capped CPU fallback; NPU kernels and layouts for the language
-    model, the DiT and the sound decoder), bundled in the APK. The patches are in the flash-ci branch.
+    model, the DiT and the sound decoder), downloaded by the app with the model. The patches are in the
+    flash-ci branch.
 
-LLVM OpenMP runtime (libflash_omp.so)
+LLVM OpenMP runtime (libomp.so)
     The LLVM Project, https://github.com/llvm/llvm-project (openmp/)
     Apache License 2.0 with LLVM Exceptions. The Android NDK's libomp.so, unchanged,
-    bundled in the APK for ACE-Music V1 Flash's engine.
+    downloaded with ACE-Music V1 Flash's engine.
 
 ACE-Music V1 Flash
     ACE Music v1 Flash is licensed under the ACE Music v1 Flash Community License
@@ -470,14 +505,6 @@ Krea 2 Turbo
     information, visit https://krea.ai/krea-2-licensing.
     Downloaded by the app at the user's request, unmodified; not included here.
 
-Iris 3B Turbo
-    speridlabs
-    https://huggingface.co/speridlabs/iris-3b
-    Apache License 2.0. Downloaded by the app at the user's request and
-    converted to GGUF on the phone (Q8_0, the MLP hidden size zero-padded);
-    not included here. Its text encoder is Qwen3-VL-4B-Instruct (Apache 2.0),
-    as for Krea 2 Turbo.
-
 FLUX.3 Image Klein
     Black Forest Labs; GGUF by leejet
     https://huggingface.co/black-forest-labs/flux-3-image-klein
@@ -515,7 +542,18 @@ RMBG 3.0
     app at the user's request; not included here. Text encoder, vision tower and VAE as for
     Fibo 2.0 Edit Turbo.
 
-MiniMax H3 (FastH3 4-step Preview v1 Dense)
+MiniMax H3 (4 steps, lightx2v's turbo LoRA v1.3 merged)
+    MiniMax; LoRA by lightx2v; pruned weights by Comfy-Org; merged and quantized by this project
+    https://huggingface.co/MiniMaxAI/MiniMax-H3
+    https://huggingface.co/lightx2v/Minimax-h3-Turbo
+    https://huggingface.co/Comfy-Org/MiniMax-H3
+    https://huggingface.co/AbrahamPJ/minimax-h3-turbo-q4_0-gguf
+    The same licence, terms, VAEs and text encoder as the entry below. Modified: lightx2v's
+    4-step LoRA (minimax_h3_fl2v_turbo_4step_v1.3_768p) merged into Comfy-Org's BF16 weights,
+    the large matrices stored as Q4_0. Downloaded by the app at the user's request; not
+    included here.
+
+MiniMax H3 (FastH3 4-step Preview v1 Dense), the file of installs made before the one above
     MiniMax; distilled by FastVideo; GGUF by Gestura, requantized by this project
     https://huggingface.co/MiniMaxAI/MiniMax-H3
     https://huggingface.co/FastVideo/FastVideo-FastH3-4-step-Preview-v1-Dense-DataFree
@@ -540,8 +578,9 @@ MiniMax H3 Reference (Ref2VA)
     https://huggingface.co/AbrahamPJ/minimax-h3-ref2va-pruned-q4_0-gguf
     Under the MiniMax H3 Community License above (the same terms and territory). Modified:
     Abiray's Q4_K_M requantized to Q4_0, and the shapes of tensors stored flattened in its
-    ComfyUI-GGUF header restored. Run at 4 steps with Comfy-Org's ref2v turbo LoRA
-    (https://huggingface.co/Comfy-Org/MiniMax-H3, the same licence); the picture is read by
+    ComfyUI-GGUF header restored. Run at 4 steps with lightx2v's ref2v turbo LoRA v1.0
+    (https://huggingface.co/lightx2v/Minimax-h3-Turbo, the same licence; installs from before
+    1.6.492: Comfy-Org's ref2v turbo LoRA, https://huggingface.co/Comfy-Org/MiniMax-H3); the picture is read by
     Qwen3-VL-4B-Instruct's vision tower (Apache 2.0) as bartowski's GGUF
     (https://huggingface.co/bartowski/Qwen_Qwen3-VL-4B-Instruct-GGUF). Everything else is
     MiniMax H3's. Downloaded by the app at the user's request; not included here.
@@ -667,6 +706,12 @@ TAEHV (Wan 2.2's video decoder)
     madebyollin
     https://github.com/madebyollin/taehv
     MIT licensed. Downloaded by the app at the user's request; not included here.
+
+TAEQI2.1 (tiny decoder for Qwen Image 2.1's VAE)
+    madebyollin
+    https://huggingface.co/madebyollin/taeqi2_1
+    MIT licensed. Downloaded with Qwen Image 2.1 Turbo on the Snapdragon 8s Gen 3,
+    8s Gen 4 and 7 Gen 4; not included here.
 
 taef2 and taef1 (tiny decoders for the FLUX.2 and FLUX.1 VAEs)
     madebyollin
@@ -834,6 +879,29 @@ SnapRef v3 (Anima's character from one picture)
     The engine's reading of it (backend-patches/dit/190) follows the author's ComfyUI node,
     https://github.com/ArcAnima/SnapRef, Apache 2.0.
 
+Anima ControlNet VACE Depth (Anima's ControlNet: depth and ready poses)
+    TaihoC
+    https://huggingface.co/TaihoC/Anima-ControlNet-VACE-Depth
+    CircleStone Labs Non-Commercial License (a derivative of CircleStone Labs' Anima).
+    Downloaded from its own repository at the user's request, unmodified; not re-hosted
+    and not part of the app itself.
+
+BiRefNet-lite (background remover)
+    Peng Zheng (ZhengPeng7) et al.; 512x512 ONNX re-export by Studio Ludens
+    https://huggingface.co/ZhengPeng7/BiRefNet_lite
+    https://huggingface.co/studioludens/birefnet-lite-512
+    MIT licensed. Remove background, the mask editor's subject mask and the cut-out of a
+    character's picture; downloaded from its own repository at the user's request, unmodified;
+    not included here.
+
+SnapRef v4 for MOSS-Image (a character from one picture)
+    0ppxnhximxr
+    https://huggingface.co/0ppxnhximxr/SnapRef-Moss-v4
+    Apache 2.0. Downloaded from its own repository at the user's request; the phone keeps
+    the one-character part of it, converted. Not re-hosted and not part of the app itself.
+    The engine's reading of it (backend-patches/dit/280) follows the author's ComfyUI node,
+    https://github.com/ArcAnima/SnapRef, Apache 2.0.
+
 DWPose (RTMPose-L wholebody: the body, hands and face for the openpose
 ControlNet and for Motion transfer)
     IDEA Research (Yang et al.)
@@ -874,7 +942,20 @@ IP-Adapter Plus / Plus Face (SD 1.5) and the CLIP ViT-H/14 image encoder
     https://huggingface.co/AbrahamPJ/nightmare-ip-adapter. Downloaded at the
     user's request.
 
-AbsoluteReality, Anything V5, ChilloutMix, CuteYukiMix, QteaMix (SD 1.5)
+SD 1.5: AbsoluteReality, Anything V5, ChilloutMix, Counterfeit v3.0, CrossKemono 2.5, CuteYukiMix,
+Dark Sushi v4, DreamShaper v8, HyperSpire v5, majicMIX realistic v7, MeinaMix v12, MistoonAnime v3,
+NAI Anime v2, NeverEnding Dream v1.22, QteaMix, Realisian v6, Realistic Vision Hyper,
+SuperInvincible v2, SweetMix v2.2 Flat, unStable Illusion
+SDXL: SDXL Base 1.0, DreamShaper XL, Juggernaut XL, RealVis XL v5, epiCRealism XL,
+CyberRealistic v10, Illustrious v16, Animagine v4, Pony Diffusion v6 XL, NovaAnime v19, AniKawa
+v4, ChenkinNoob v0.5, ChenkinNoob v0.5 DMD2, CounterfeitXL v2.5, CyberRealistic v10 DMD2,
+FurryToonMix v3, GonzaLomo v7, GonzaLomo v7 DMD2, illustriJ v21, Illustrious v16 DMD2,
+Illustrious v17, Illustrious v17 DMD2, IntoRealism Ultra v11, Juggernaut XL DMD2, LemonSugarMix
+v3, MiaoMiao Harem v2, MiaoMiao RealSkin v1.4, NoobAI v-pred, Nova Orange Rex v1, NovaAnime v18,
+NovaAnime v19 DMD2, NovaFurry v18, Perfect Deliberate v9, Perfection Realistic v8, PPP AniMix
+v20, Prefect Illustrious v8, Raehoshi v10, Raehoshi v10 DMD2, RealVis XL v5 DMD2, Reed XXX v14,
+Rin Anime Blend v4, Rin AnimePopCute v4, Rin AnimePopCute v4 DMD2, Rin Featherfall v4, Rin
+Flanime v4, Rin Flanime v4 DMD2
     Their authors
     Converted and published by xororz (https://huggingface.co/xororz). Each
     checkpoint's own licence and its author's permissions apply. Downloaded by
@@ -889,10 +970,12 @@ AbsoluteReality v1.8.1, CuteYukiMix, Anything V5 (the SD 1.5 Swap defaults)
     (CreativeML OpenRAIL-M for SD 1.5 derivatives; CuteYukiMix's CivitAI page
     grants no extra permissions).
 
-Illustrious XL v1.0, Juggernaut XL Ragnarok (the SDXL Swap defaults)
+Illustrious XL v1.0, Juggernaut XL Ragnarok (SDXL and SDXL Swap)
     OnomaAI Research; RunDiffusion
     Converted with npuforge as SDXL Swap v2 and re-hosted at
-    https://huggingface.co/AbrahamPJ/nightmare-sdxl-swap-models. Illustrious
+    https://huggingface.co/AbrahamPJ/nightmare-sdxl-swap-models, and as plain
+    SDXL and SDXL Swap for older chips at
+    https://huggingface.co/AbrahamPJ/nightmare-sdxl. Illustrious
     XL v1.0 is under CreativeML Open RAIL++-M; Juggernaut XL under CreativeML
     Open RAIL-M with RunDiffusion's terms (no paid API deployment without
     their licence). Each licence's use restrictions apply.

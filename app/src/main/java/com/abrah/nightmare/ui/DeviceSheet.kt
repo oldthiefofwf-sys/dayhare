@@ -91,19 +91,17 @@ fun DeviceSheet(caps: DeviceProbe.Caps, onDismiss: () -> Unit) {
                 // the user imports one, as though importing it had cost them a
                 // supported model. This line is about OUR catalogue against
                 // this chip, and a custom model makes no arch claim at all.
-                val runnable = ModelCatalog.builtIn.count { it.buildFor(caps) != null && !it.hiddenHere(caps, here = false) }
+                val runnable = ModelCatalog.builtIn.count { it.buildFor(caps) != null && !it.hiddenHere(caps, here = false) && com.abrah.nightmare.MossModes.counts(it.id, caps) }
                 Field(
                     stringResource(R.string.device_models_runnable),
-                    stringResource(R.string.device_of_total, runnable, ModelCatalog.builtIn.count { !it.hiddenHere(caps, here = false) }),
+                    stringResource(R.string.device_of_total, runnable, ModelCatalog.builtIn.count { !it.hiddenHere(caps, here = false) && com.abrah.nightmare.MossModes.counts(it.id, caps) }),
                 )
                 val tiers = ModelCatalog.sd15Models.firstOrNull()?.buildFor(caps)?.tier
                 if (tiers != null) Field(stringResource(R.string.device_sd15_build), tiers.removePrefix("_"))
                 Field(
                     "SDXL",
-                    if (ModelCatalog.sdxlModels.first().buildFor(caps) != null) stringResource(R.string.device_supported)
-                    // ⚠ Names the requirement rather than saying "no": xororz
-                    // publishes SDXL as _8gen3 only, so this is a property of
-                    // what exists upstream, not a choice of ours.
+                    if (ModelCatalog.sdxlRunsOn(caps)) stringResource(R.string.device_supported)
+                    // ⚠ Names the smallest requirement of any SDXL file we offer (SdxlOldChipBuildsTest holds the two together).
                     else stringResource(R.string.device_sdxl_requirement),
                 )
 

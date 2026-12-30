@@ -2,12 +2,14 @@ package com.abrah.nightmare.api
 
 import android.content.Context
 import android.util.Base64
+import com.abrah.nightmare.ControlNetCatalog
 import com.abrah.nightmare.DeviceProbe
 import com.abrah.nightmare.DitEngine
 import com.abrah.nightmare.Graph
 import com.abrah.nightmare.GraphRun
 import com.abrah.nightmare.HarnessOps
 import com.abrah.nightmare.HexMossKnobs
+import com.abrah.nightmare.NegativePrompt
 import com.abrah.nightmare.ImageStore
 import com.abrah.nightmare.MediaOutputNode
 import com.abrah.nightmare.ModelCatalog
@@ -80,7 +82,7 @@ class ApiCore(internal val ctx: Context, val ops: HarnessOps, private val holder
                     .put("steps", s.steps).put("cfg", s.cfg).put("scheduler", s.scheduler)
                     // ⭐ The same in ComfyUI's words: "scheduler" above is the app's own, which names the sampler.
                     .apply { if (!com.abrah.nightmare.api.comfy.ComfyClips.isVideo(s)) com.abrah.nightmare.api.comfy.ComfySamplers.ofModel(s).let { (n, d) -> put("ksampler", JSONObject().put("sampler_name", n).put("scheduler", d)) } }
-                    .put("features", JSONArray(s.featureSet.sorted()))
+                    .put("features", JSONArray(featuresOf(s).sorted()))
                     // ⭐ Whether it renders with LoRAs, and the `base` a LoRA of `list_loras` has to have for it (null = no such filter).
                     .put("takes_loras", takesLoras(s))
                     .put("lora_base", com.abrah.nightmare.LoraLibrary.Base.of(s)?.label?.takeIf { takesLoras(s) } ?: JSONObject.NULL),
@@ -139,7 +141,7 @@ class ApiCore(internal val ctx: Context, val ops: HarnessOps, private val holder
                     .put("inputs", JSONObject(n.inputs.mapValues { it.value.node }))
                     // ⭐ Never a knob nothing reads (MOSS on the 8 Gen 1, [HexMossKnobs]): the caller would set it and trust it.
                     .put("params", JSONObject(HexMossKnobs.told(t?.let { applyDefaults(it.widgets, n) } ?: n.params,
-                        HexMossKnobs.on(n) || HexMossKnobs.negativeUnread(wf.graph, n.id))))
+                        HexMossKnobs.on(n) || NegativePrompt.unread(wf.graph, n.id))))
                     .put("widgets", JSONArray(HexMossKnobs.offered(wf.graph, n, t?.widgets.orEmpty()).map { w ->
                         // ⚠ The range the API takes, so a frame's says it may hang off the photo (an outpaint).
                         val (lo, hi) = apiRange(t!!, w)
@@ -428,7 +430,13 @@ class ApiCore(internal val ctx: Context, val ops: HarnessOps, private val holder
             if (spec == null || !spec.installed(ctx)) return "node \"${n.id}\" needs model \"$id\", which is not installed"
             if (spec.isDit && !DitEngine.isInstalled(ctx)) return "${spec.label} needs the DiT engine. Download it in the app first"
             if (com.abrah.nightmare.SnapRef.wired(t.family, t.inpaint, n) && !com.abrah.nightmare.SnapRef.isInstalledFor(ctx, t.family, t.inpaint, n)) {
-                return "node \"${n.id}\" reads a picture with ${com.abrah.nightmare.SnapRef.LABEL}, which is not installed. Run the flow once in the app to download it, or unwire its reference"
+                return "node \"${n.id}\" reads a picture with ${com.abrah.nightmare.SnapRef.label(t.family)}, which is not installed. Run the flow once in the app to download it, or unwire its reference"
+            }
+            if (com.abrah.nightmare.AnimaControl.asks(t.family, n, DeviceProbe.caps(), ControlNetCatalog.isInstalled(ctx, com.abrah.nightmare.AnimaControl.ID))) {
+                return "node \"${n.id}\" is steered by Anima's ControlNet, which is not installed. Run the flow once in the app to download it, or set its controlnet to none"
+            }
+            if (com.abrah.nightmare.OwnBody.asks(t.family, t.inpaint, graph, n) && com.abrah.nightmare.OwnBody.missing(ctx) != null) {
+                return "node \"${n.id}\" has ${com.abrah.nightmare.OwnBody.PARAM} on, which measures the person with DWPose, the Auto Segmenter and Segment Anything 2.1, and not all of them are installed. Download them in the app (Models, Tools) or turn it off"
             }
         }
         // ⭐ Wan names no `model` param: its node is its model, as in `modelsPresentOrAsk`.
@@ -537,6 +545,61 @@ class ApiCore(internal val ctx: Context, val ops: HarnessOps, private val holder
         return f
     }
 
+    /** What [describe] asks of the vision model. ⚠ A test's own in its place: no phone model runs on a PC. */
+    internal var vision: Vision = AppVision(ctx)
+
+    /**
+     * ⭐ `POST /describe` (GitHub #233): the app's Describe for a caller on the network. The same model, memory rule
+     * ([com.abrah.nightmare.vlm.VisionDescriber.unloadFor]) and [MinorSafety][com.abrah.nightmare.MinorSafety]: typed words are read
+     * before the model sees them, as Enhance's idea is, and the answer before anyone gets it. ⚠ 409 only for what passes by itself;
+     * a model that is not here is a 503, and nothing is downloaded. A `/run` that comes meanwhile waits for the answer
+     * ([com.abrah.nightmare.vlm.VisionDescriber.release]), then renders.
+     */
+    fun describe(req: DescribeRequest): JSONObject {
+        val safety = com.abrah.nightmare.MinorSafety
+        val vd = com.abrah.nightmare.vlm.VisionDescriber
+        try {
+            req.prompt?.let(safety::require)
+            vision.missing()?.let { throw ApiError(503, it) }
+            val t0 = System.nanoTime()
+            val text = vd.onlyIfIdle {
+                // ⚠ As a render's: with the screen off the phone would sleep in the middle of the answer.
+                com.abrah.nightmare.RunWakeLock.begin(ctx)
+                try {
+                    val raw = vision.look(pictureOf(req.image), req.ask)
+                    val said = if (req.style != null) com.abrah.nightmare.vlm.VisionPrompts.finish(req.style, raw) else raw.trim()
+                    safety.require(said?.takeIf { it.isNotBlank() } ?: throw ApiError(500, "the model gave no usable answer. Try again, or another picture"))
+                } finally {
+                    com.abrah.nightmare.RunWakeLock.end()
+                    // ⚠ Asked under the answer, so it is done as this one ends, and never under someone else's.
+                    if (req.unload) vision.unload()
+                }
+            }
+            return JSONObject().put("text", text).put("ms", (System.nanoTime() - t0) / 1_000_000)
+        } catch (e: com.abrah.nightmare.MinorSafety.Refused) {
+            throw ApiError(400, ctx.getString(com.abrah.nightmare.R.string.minor_refused))
+        } catch (e: com.abrah.nightmare.vlm.VisionDescriber.Busy) {
+            throw ApiError(409, e.message!!)
+        } catch (e: java.util.concurrent.CancellationException) {
+            throw ApiError(409, "the answer was cancelled in the app")
+        }
+    }
+
+    /** The picture [image] names or holds, at the size Describe reads one. ⚠ A path is one of this API's results, nothing else on the phone. */
+    private fun pictureOf(image: String): android.graphics.Bitmap {
+        val bytes = if (image.startsWith("/results/")) {
+            val f = resultFileOf(image)
+            if (f.name.endsWith(".mp4")) throw ApiError(400, "that result is a clip. Send one of its frames as a picture")
+            f.readBytes()
+        } else try {
+            Base64.decode(image.substringAfter("base64,"), Base64.DEFAULT)
+        } catch (e: IllegalArgumentException) {
+            throw ApiError(400, "image is neither base64 nor a /results/ path")
+        }
+        return runCatching { ImageStore().decode(bytes, com.abrah.nightmare.LoadImageNode.MAX_EDGE) }.getOrNull()
+            ?: throw ApiError(400, "image is not a picture this phone can read. Send a PNG or a JPEG")
+    }
+
     companion object {
         const val KEEP_RUNS = 20
 
@@ -551,6 +614,15 @@ class ApiCore(internal val ctx: Context, val ops: HarnessOps, private val holder
             s.matte || s == ModelCatalog.WAN22_FUN -> false
             s == ModelCatalog.WAN22 -> !com.abrah.nightmare.npu.WanVideoNode.onGen1()
             else -> s.isDit || com.abrah.nightmare.ModelFeatures.LORA in s.featureSet
+        }
+
+        /** ⭐ What [s] takes, as `/models` says it: Anima on the NPU has a ControlNet too, which is no part of its own files ([com.abrah.nightmare.AnimaControl]). */
+        internal fun featuresOf(
+            s: com.abrah.nightmare.ModelSpec, caps: com.abrah.nightmare.DeviceProbe.Caps = com.abrah.nightmare.DeviceProbe.caps(),
+        ): Set<String> {
+            val anima = com.abrah.nightmare.AnimaControl
+            return if (anima.kindsOn(s, caps).isNotEmpty()) s.featureSet + com.abrah.nightmare.ModelFeatures.CONTROLNET
+            else s.featureSet
         }
 
         /**

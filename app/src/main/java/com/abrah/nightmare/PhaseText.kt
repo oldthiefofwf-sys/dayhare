@@ -34,10 +34,13 @@ private val WHOLE = mapOf(
     "extracting" to R.string.phase_extracting,
     "converting" to R.string.phase_converting,
     "reconnecting" to R.string.phase_reconnecting,
+    "waiting for the render to end" to R.string.phase_waiting_render,
     // ⭐ A run's: only the ones that come with a count, because `RunLogState.stepLabel` shows no other.
     "composing" to R.string.phase_composing,
     "writing the melody" to R.string.phase_writing_melody,
     "pose" to R.string.phase_pose,
+    OwnBody.DRAWING to R.string.phase_drawing_person,
+    OwnBody.MEASURING to R.string.phase_measuring,
     "as is" to R.string.phase_as_is,
 )
 

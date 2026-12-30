@@ -8,6 +8,7 @@ import com.abrah.nightmare.Node
 import com.abrah.nightmare.Source
 import com.abrah.nightmare.api.comfy.ComfyCanvas
 import com.abrah.nightmare.api.comfy.ComfyClips
+import com.abrah.nightmare.music.MusicAudio
 import com.abrah.nightmare.music.MusicModel
 import com.abrah.nightmare.music.MusicNode
 import com.abrah.nightmare.npu.VideoPrompts
@@ -25,6 +26,7 @@ const val COMFY_H3REF = "comfy_h3_ref"
 const val COMFY_T2V14 = "comfy_t2v14"
 const val COMFY_MOTION = "comfy_motion"
 const val COMFY_MUSIC = "comfy_music"
+const val COMFY_MUSIC_FLASH = "comfy_music_flash"
 
 /** The node a clip starts from, called what ComfyUI calls it: another one for each model. */
 private fun begin(cls: String, params: Map<String, String>, vararg wires: Pair<String, Source>) = comfyNode(ComfyCanvas.of(ComfyCanvas.PREFIX + cls)!!.defaultId, cls, params, *wires)
@@ -200,6 +202,25 @@ fun comfyMusicWorkflow(model: String = MusicModel.ID): Workflow {
             ),
         )
         .column(comfyNode("VAE Decode Audio", "VAEDecodeAudio", emptyMap(), "samples" to from(SAMPLER, "LATENT"), "vae" to VAE_OUT))
+        .column(comfyNode("Save Audio (Advanced)", "SaveAudioAdvanced", mapOf("format" to "mp3", "format.quality" to "V0"), "audio" to from("VAE Decode Audio", "AUDIO"))).workflow()
+}
+
+/** ⭐ [COMFY_MUSIC_FLASH]: ACE-Music V1 Flash, wired as ComfyUI's template is. ⚠ Load Checkpoint, not three loaders: the model is published as one file, its CLIP and VAE inside. */
+fun comfyFlashWorkflow(): Workflow {
+    val load = "Load Checkpoint"
+    val write = "ACE Music Flash Generate Music"
+    val empty = "Empty ACE Music Flash Latent Audio"
+    return FlowSheet()
+        .column(comfyNode(load, "CheckpointLoaderSimple", mapOf("ckpt_name" to MusicModel.FLASH_ID)))
+        .column(comfyNode(write, ComfyClips.FLASH_PROMPT, mapOf("caption" to MUSIC_PROMPT, "lyrics" to MUSIC_LYRICS, "duration" to MusicNode.DEFAULT_SECONDS), "clip" to from(load, "CLIP")))
+        .column(zero(from(write, "CONDITIONING")), comfyNode(empty, ComfyClips.FLASH_LATENT, emptyMap(), "seconds" to from(write, "seconds")))
+        .column(
+            comfyNode(
+                SAMPLER, "KSampler", mapOf("steps" to MusicAudio.FLASH_STEPS.toString(), "cfg" to "1", "sampler_name" to MusicAudio.FLASH_SAMPLER, "scheduler" to "simple"),
+                "model" to from(load, "MODEL"), "positive" to from(write, "CONDITIONING"), "negative" to ZEROED, "latent_image" to from(empty, "LATENT"),
+            ),
+        )
+        .column(comfyNode("VAE Decode Audio", "VAEDecodeAudio", emptyMap(), "samples" to from(SAMPLER, "LATENT"), "vae" to from(load, "VAE")))
         .column(comfyNode("Save Audio (Advanced)", "SaveAudioAdvanced", mapOf("format" to "mp3", "format.quality" to "V0"), "audio" to from("VAE Decode Audio", "AUDIO"))).workflow()
 }
 

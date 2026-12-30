@@ -4,7 +4,6 @@ import java.util.Properties
 
 plugins {
     id("com.android.application")
-    id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
     id("io.github.takahirom.roborazzi")
 }
@@ -35,11 +34,13 @@ val keystoreProps = Properties().apply {
 
 android {
     namespace = "com.abrah.nightmare"
-    // ⚠ Not 37 like the target: AGP 8.7.3 cannot find platforms;android-37.0 and the first that can, 9.1.1, brings Gradle 9 and a
-    // new Kotlin and R8 (measured 2026-12-19). It changes nothing on the phone; a newer constant is written as a literal.
-    compileSdk = 35
-    // ⚠ Named: AGP 8.7.3 asks for 34.0.0 by itself, and the build stops on a computer that has only the 35.0.0 the docs name.
-    buildToolsVersion = "35.0.0"
+    // Compose 1.13 refuses anything under 37.1 (measured 2026-12-28). It changes nothing on the phone.
+    // The compiler of libnmqnn, libnmjs and libnmmp3, named so that a new Android Gradle plugin
+    // cannot change it: 9.4 would take NDK 28.2 (clang 19), 1.6.491 was built with this one (clang 18).
+    ndkVersion = "27.0.12077973"
+    compileSdk {
+        version = release(37) { minorApiLevel = 1 }
+    }
 
     defaultConfig {
         // This is a modified app, Dayhare, not the official one: an id of its own installs it BESIDE that app, whose signature
@@ -64,12 +65,14 @@ android {
         // a minor bump per push, which is what the rule exists to stop. The
         // minor moves only when a release is called a release. âš  versionCode
         // stays a plain incrementing integer; Android requires that.
-        versionCode = 810
-        versionName = "1.6.487-dayhare.1"
+        versionCode = 820
+        versionName = "1.6.492-dayhare.1"
         // ⭐ Which build the logs name ([com.abrah.nightmare.ErrorReport.storeName]). ⚠ The other build flavour sets its own over this one.
         buildConfigField("boolean", "PLAY", "false")
         // The Local API's port (ApiSettings.PORT). The official app has 8820; the debug build below has one of its own.
         buildConfigField("int", "API_PORT", "8821")
+        // ⭐ Downloads hold Android's own transfer job on Android 14 and newer ([com.abrah.nightmare.DownloadJob]). false: the service everywhere, as before 1.6.489.
+        buildConfigField("boolean", "TRANSFER_JOB", "true")
         ndk { abiFilters += "arm64-v8a" }
 
         // The plugin runtime and the NPU runner, both built from source.
@@ -183,7 +186,6 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    kotlinOptions { jvmTarget = "17" }
 
     buildFeatures {
         compose = true
@@ -209,13 +211,9 @@ android {
             // packaging is right before the binary arrives.
             useLegacyPackaging = true
             keepDebugSymbols += "**/libstable_diffusion_core.so"
-            // ⭐ The music engine's Hexagon skels ship byte for byte (MusicEngine checks their exact sizes; a host strip
-            // must never touch a DSP ELF). Its executables (libace_synth, libace_lm, libyue_synth) are stripped like any
-            // lib: 28 MB to ~2.5 MB each, the same programs.
-            keepDebugSymbols += "**/libace_ggml-htp-*.so"
-            // ⭐ ACE-Music V1 Flash's skels and the NDK's libomp.so it loads (MusicEngine.FLASH_FILES): byte for byte too.
-            keepDebugSymbols += "**/libflash_ggml-htp-*.so"
-            keepDebugSymbols += "**/libflash_omp.so"
+            // ⭐ The music engines are a download (MusicEngine.MUSIC, FLASH_PACK). A build that carries them has them stripped already
+            // (tools/pack_music_engine.py --stage), and MusicEngine checks their exact sizes.
+            keepDebugSymbols += listOf("**/libace_*.so", "**/libyue_*.so", "**/libflash_*.so")
         }
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
@@ -223,13 +221,14 @@ android {
     }
 }
 
+kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }
+
 dependencies {
-    // Ã¢Å¡Â  Compose BOM 2024.10.01 gives material3 1.3.1, which is NOT Material 3
-    // Expressive (needs 1.4+). Pinned here anyway because this exact set is
-    // already in the Gradle cache, so the first build proves the scaffold rather
-    // than dependency resolution. The Expressive bump is a separate, isolated
-    // change -- see docs/UI.md section 1.
-    implementation(platform("androidx.compose:compose-bom:2024.10.01"))
+    // Compose BOM 2026.11.01 gives material3 1.5.0, the first set here with Material 3
+    // Expressive. The app shows it only with the "Material 3 style" switch on; with the
+    // switch off the parts in ui/StudioControls.kt keep the violet look. A new BOM can
+    // move either look: record every picture before and after it.
+    implementation(platform("androidx.compose:compose-bom:2026.11.01"))
     // ⭐ Prompt translation (Russian/Chinese → English) — Foxlet, built FROM SOURCE
     // into app/libs by tools/build_foxlet.sh and gitignored like jniLibs
     // (docs/TRANSLATE.md). A local AAR carries no dependency metadata, so its
@@ -240,6 +239,8 @@ dependencies {
     implementation("androidx.compose.ui:ui-graphics")
     implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.compose.material3:material3")
+    // material3 brought these along until 1.4; 33 files draw with them.
+    implementation("androidx.compose.material:material-icons-core")
     // Ã¢Å¡Â  material-icons-extended is deliberately ABSENT. It is thousands of
     // generated vector classes and costs ~55 MB of dex on its own (measured
     // above) whether or not a single icon is referenced. Add individual icons,
@@ -263,9 +264,9 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.robolectric:robolectric:4.14.1")
     testImplementation("androidx.compose.ui:ui-test-junit4")
-    testImplementation("io.github.takahirom.roborazzi:roborazzi:1.26.0")
-    testImplementation("io.github.takahirom.roborazzi:roborazzi-compose:1.26.0")
-    testImplementation("io.github.takahirom.roborazzi:roborazzi-junit-rule:1.26.0")
+    testImplementation("io.github.takahirom.roborazzi:roborazzi:1.57.0")
+    testImplementation("io.github.takahirom.roborazzi:roborazzi-compose:1.57.0")
+    testImplementation("io.github.takahirom.roborazzi:roborazzi-junit-rule:1.57.0")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
 }
 
@@ -289,7 +290,7 @@ val checkStagedLibs = tasks.register("checkStagedLibs") {
         val core = if (!ours || localBackend) emptyList()
             else nightmare.StagedLibs.coreProblems(corePin.readText(), tree, File(jni, "libstable_diffusion_core.so"))
         val dit = nightmare.StagedLibs.ditProblems(File(kt, "DitEngine.kt").readText(), ditlibs, ours)
-        val music = nightmare.StagedLibs.musicProblems(File(kt, "music/MusicEngine.kt").readText(), jni, ours)
+        val music = nightmare.StagedLibs.musicProblems(File(kt, "music/MusicEngine.kt").readText(), jni)
         val fused = listOf("series", "series-gpu").flatMap {
             val patches = nightmare.StagedLibs.listedPatches(root, File(root, "backend-patches/dit/$it"))
             nightmare.StagedLibs.fusedProblems(patches, File(kt, "BackendProcess.kt").readText()) +
@@ -301,7 +302,7 @@ val checkStagedLibs = tasks.register("checkStagedLibs") {
                 .append("Fix: pwsh tools/stage_backend.ps1 (it copies them from LocalDream/dit-engine-<pin>/assets/ditlibs), or bash tools/fetch_prebuilt_assets.sh\n")
                 .append("A NEW engine pin? Update DitEngine.SKELS in the same commit, and upload the six files beside the engine, under the name in DitEngine.SKELS_ZIP.\n")
             if (music.isNotEmpty()) append("\n$jni does not match MusicEngine.FILES / FLASH_FILES:\n  ${music.joinToString("\n  ")}\n")
-                .append("Fix: python tools/stage_music_engine.py. A new music engine? Update FILES / FLASH_FILES in the same commit.\n")
+                .append("Fix: delete these files (libace_*, libyue_*, libflash_*): the app downloads its music engines. A build that is to carry them: python tools/pack_music_engine.py --stage $jni\n")
             if (core.isNotEmpty()) append("\nThe C++ backend is not the pinned one:\n  ${core.joinToString("\n  ")}\n")
                 .append("Fix: pwsh tools/stage_backend.ps1 -FromCI (it stages the CI build of this backend/ and writes app/backend-core.txt; commit that file).\n")
                 .append("Testing a backend built here? Add -PlocalBackend.\n")
@@ -367,7 +368,9 @@ tasks.withType<Test>().configureEach {
     // ⭐ 2026-12-17, one A/B each on a 55-class run: C1 only (no C2 compile threads, the JVMs live ~60 s and spend it
     // loading classes) 118 s to 102 s; no bytecode verification (a Robolectric sandbox defines thousands of classes
     // through its own loader, and each is verified) 102 s to 93 s.
-    jvmArgs("-XX:TieredStopAtLevel=1", "-Xverify:none")
+    // ⚠ C1 only also cuts the JVM's code cache from 240 to 48 MB, and a JVM's 30 classes outgrew it on 2026-12-27: "Out of space in
+    // CodeCache for method handle intrinsic" ended Gradle's test loop, and the suite stood still without a word. Reserved, not used.
+    jvmArgs("-XX:TieredStopAtLevel=1", "-XX:ReservedCodeCacheSize=192m", "-Xverify:none")
     if (project.hasProperty("testOrder")) testLogging { events("started") }
     // ⭐ What the tests open by path instead of from the class path. Undeclared, a change to only these (a re-recorded
     // golden, a string, an engine patch) left the task "unchanged": Gradle restored the old verdict from its build cache.

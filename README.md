@@ -6,7 +6,7 @@
   <a href="https://github.com/oldthiefofwf-sys/dayhare/releases/latest"><img src="https://img.shields.io/badge/Download-APK-FFCB3D?style=for-the-badge&labelColor=17304F&logo=android&logoColor=white" alt="Download the APK"></a>
   <img src="https://img.shields.io/badge/Android-12%2B-3E9BE6?style=for-the-badge&labelColor=17304F" alt="Android 12 or newer">
   <img src="https://img.shields.io/badge/Snapdragon-NPU-3E9BE6?style=for-the-badge&labelColor=17304F" alt="Snapdragon NPU">
-  <a href="docs/支持的ComfyUI节点.md"><img src="https://img.shields.io/badge/ComfyUI_nodes-153-3E9BE6?style=for-the-badge&labelColor=17304F" alt="153 ComfyUI nodes"></a>
+  <a href="docs/支持的ComfyUI节点.md"><img src="https://img.shields.io/badge/ComfyUI_nodes-158-3E9BE6?style=for-the-badge&labelColor=17304F" alt="158 ComfyUI nodes"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/licence-CC_BY--NC_4.0-3E9BE6?style=for-the-badge&labelColor=17304F" alt="Licence CC BY-NC 4.0"></a>
 </p>
 
@@ -49,9 +49,11 @@
   <img src="docs/images/nodes-en.webp" width="100%" alt="A ComfyUI workflow on the phone: UNet, CLIP and VAE from loaders of their own into KSampler, VAE Decode and Save Image">
 </p>
 
-- **153 nodes** with ComfyUI's names, ports and defaults: UNet, CLIP and VAE from loaders of their own, KSampler, LoRA, ControlNet, inpainting, upscaling, video and sound.
+- **158 nodes** with ComfyUI's names, ports and defaults: UNet, CLIP and VAE from loaders of their own, KSampler, LoRA, ControlNet, inpainting, upscaling, video and sound.
 - **Opens ComfyUI's workflows**: the `.json` files it saves and the pictures that carry one. A node the phone does not have is shown in red and named.
 - **Answers like a ComfyUI**: `/prompt`, `/ws`, `/history`, `/view`, `/upload/image`, `/object_info` and the rest, and AUTOMATIC1111's `/sdapi/v1/txt2img` too.
+- **Holds a photo's layout**: ControlNet works on Anima 2B too (depth and pose; not on Anima 2.9B); the Swap models of SD 1.5 and SDXL also take edges.
+- **Finish now**: tap it when the picture looks right, and it is saved after the step it is on. For Krea 2, Anima and their kind.
 - **Long renders are not lost**: every one started over the API can be followed and found again, also after the connection or the app was cut off.
 - **Takes your own models**: `.safetensors` and GGUF. int8, int8 ConvRot, fp8 and mxfp8 files, and 16-bit Anima ones, become Q8_0 on the phone; INT4 ConvRot files become Q4_0.
 
@@ -68,11 +70,13 @@ Measured on a Xiaomi 15 (Snapdragon 8 Elite, 16 GB):
 | the same with four LoRAs at once | 110 to 121 s |
 | Krea 2 Turbo, 896×1152, Hires. fix to 1344×1728 (8 + 4 steps) | 207 to 251 s, by how warm the phone is |
 
+The cooler the phone, the faster. The first row is 33 to 35 s with a clip-on cooler and about 40 s without one (measured again with 1.6.492).
+
 ## 📱 What your phone needs
 
 Android 12 or newer and a Snapdragon with a Hexagon NPU. Which models run on which chip is in the original's [table](https://abrahampaulj.github.io/nightmare-mobile/features/#what-your-phone-needs); the app shows it for your phone.
 
-**This copy has been tried on a Xiaomi 15 only**, with Krea 2 Turbo and Anima. Its ComfyUI nodes for video, songs, ControlNet, editing and background removal have run in tests on a computer, not on a phone yet.
+**This copy has been tried on a Xiaomi 15 only**, with Krea 2 Turbo and Anima. Background removal through the ComfyUI nodes works there too. The ComfyUI nodes for video, songs, ControlNet and editing have run in tests on a computer, not on a phone yet.
 
 ## 🚀 Installing
 

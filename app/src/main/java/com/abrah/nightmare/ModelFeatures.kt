@@ -87,6 +87,8 @@ object ModelFeatures {
      * downloaded before it did: download again. Anything else: convert again.
      */
     fun missing(spec: ModelSpec?, feature: String): Pair<Int, String>? {
+        // ⭐ Anima's ControlNet is a file beside the model, and it fits Anima 2B alone ([AnimaControl.fits]).
+        if (feature == CONTROLNET && !AnimaControl.fits(spec)) return R.string.anima_control_needs_2b to "ControlNet"
         if (spec == null || spec.family != Family.SD15_SWAP && spec.family != Family.SDXL_SWAP) return null
         if (feature in spec.featureSet) return null
         val name = when (feature) {
@@ -95,16 +97,16 @@ object ModelFeatures {
             IP_ADAPTER -> "IP-Adapter"
             else -> "inpaint"
         }
-        val hosted = !spec.isCustom && feature in (spec.features ?: defaultFor(spec.family))
+        val hosted = !spec.isCustom && feature in spec.offeredFeatures(DeviceProbe.caps())
         return (if (hosted) R.string.feature_missing_builtin else R.string.feature_missing_convert) to name
     }
 
     /** [missing] in English, for logs, the API and tests. */
     fun missingReason(spec: ModelSpec?, feature: String): String? = missing(spec, feature)?.let { (res, name) ->
-        if (res == R.string.feature_missing_builtin) {
-            "This download of the model has no $name. Delete it and download it again to get the version that has it."
-        } else {
-            "This conversion has no $name. Convert it again in npuforge with $name ticked."
+        when (res) {
+            R.string.anima_control_needs_2b -> "Anima's $name was made for Anima 2B (Turbo 1.1, Turbo 1.2b), and this model is Anima 2.9B."
+            R.string.feature_missing_builtin -> "This download of the model has no $name. Delete it and download it again to get the version that has it."
+            else -> "This conversion has no $name. Convert it again in npuforge with $name ticked."
         }
     }
 }

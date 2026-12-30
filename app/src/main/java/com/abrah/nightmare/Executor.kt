@@ -65,8 +65,15 @@ class NeedsDownload(val tool: String, message: String) : Exception(message) {
         const val WHOLE_BODY = "dwpose"
         /** ⭐ The same download for the openpose ControlNet, which also needs its people finder ([com.abrah.nightmare.pose.WholeBodyPose.readsPictures]). */
         const val WHOLE_BODY_PICTURE = "dwpose-picture"
+        /** ⭐ The Auto Segmenter and Segment Anything 2.1, for a person's own body ([OwnBody]). */
+        const val PARSER = "atrparse"
+        const val SEGMENTER = "sam2"
         /** ⭐ Anima's character reference ([com.abrah.nightmare.SnapRef]). */
         const val SNAPREF = "snapref"
+        /** ⭐ …and MOSS-Image's ([com.abrah.nightmare.MossSnapRef]). */
+        const val SNAPREF_MOSS = "snapref-moss"
+        /** ⭐ Remove background's BiRefNet ([com.abrah.nightmare.segment.Cutout]). */
+        const val CUTOUT = "cutout"
         /** ⭐ The content filter's OpenNSFW2 ([com.abrah.nightmare.ContentFilter]), when the filter is on. */
         const val FILTER = "nsfwfilter"
         /** ⭐ Music's ACE-Step 1.5 weights ([com.abrah.nightmare.music.MusicModel]). */
@@ -81,6 +88,9 @@ class NeedsDownload(val tool: String, message: String) : Exception(message) {
         const val MUSIC_COVER = "yue2-cover"
         /** ⭐ Music's ACE-Music V1 Flash ([com.abrah.nightmare.music.MusicModel.FLASH_FILES]), its own folder. */
         const val MUSIC_FLASH = "ace-music-flash"
+        /** ⭐ A music engine alone ([com.abrah.nightmare.music.MusicEngine.MUSIC], [com.abrah.nightmare.music.MusicEngine.FLASH_PACK]): the models are here. */
+        const val MUSIC_ENGINE = "music-engine"
+        const val MUSIC_FLASH_ENGINE = "flash-engine"
     }
 }
 
@@ -114,6 +124,8 @@ data class NodeRun(
     val outcome: Outcome,
     val ms: Long,
     val detail: String,
+    /** ⭐ A [Outcome.BLOCKED] that waits for the person ([NeedsInput]), itself or a node before it: nothing went wrong. */
+    val waits: Boolean = false,
 )
 
 data class GraphRun(
@@ -213,6 +225,8 @@ interface OpHost {
         onProgress: (Ops.Progress) -> Unit,
         /** ⭐ The engine's sampler by name ([ModelCatalog.DIT_SAMPLERS]); null = the backend's Euler. */
         scheduler: String? = null,
+        /** ⭐ Anima's depth picture ([AnimaControl]). */
+        control: DepthControl? = null,
     ): Ops.Result<Ops.Decoded> = Ops.Result.Err(501, "this host cannot run a whole-render model")
 
     /**
@@ -235,6 +249,8 @@ interface OpHost {
         onProgress: (Ops.Progress) -> Unit, vaeTileSize: Int = 0,
         /** ⭐ Wan Fun Control: an NMV1 control video's path, and the reference picture (backend 033). */
         controlVideo: String? = null, refPng: ByteArray? = null,
+        /** ⭐ See [Ops.video]. */
+        flowShift: Double? = null, keepLatents: String? = null, continueLatents: String? = null,
     ): Ops.Result<Ops.Clip> = Ops.Result.Err(501, "this host cannot run a video model")
 
     /**
@@ -263,6 +279,11 @@ interface OpHost {
         height: Int,
         upscalerPath: String,
     ): Ops.Result<Ops.Upscaled>
+
+    /** ⭐ The same through the diffusion upscaler, at [factor] 2 or 4, with its steps told as it goes. */
+    suspend fun restore(
+        rgb: ByteArray, width: Int, height: Int, upscalerPath: String, factor: Int, onProgress: (Ops.Progress) -> Unit,
+    ): Ops.Result<Ops.Upscaled> = Ops.Result.Err(-1, "this host has no diffusion upscaler")
 }
 
 /** The real one. */
@@ -274,16 +295,22 @@ object BackendHost : OpHost {
         seed: Long, steps: Int, sampleMethod: String, sigmas: List<Double>, tilingArgs: String,
         out: String, startPng: ByteArray?, loras: List<Pair<String, Double>>,
         onProgress: (Ops.Progress) -> Unit, vaeTileSize: Int,
-        controlVideo: String?, refPng: ByteArray?,
+        controlVideo: String?, refPng: ByteArray?, flowShift: Double?,
+        keepLatents: String?, continueLatents: String?,
     ) = Ops.video(
         prompt = prompt, negative = negative, width = width, height = height, frames = frames,
         fps = fps, seed = seed, steps = steps, sampleMethod = sampleMethod, sigmas = sigmas,
         tilingArgs = tilingArgs, out = out, startPng = startPng, loras = loras,
         onProgress = onProgress, vaeTileSize = vaeTileSize, controlVideo = controlVideo, refPng = refPng,
+        flowShift = flowShift, keepLatents = keepLatents, continueLatents = continueLatents,
     )
 
     override suspend fun upscale(rgb: ByteArray, width: Int, height: Int, upscalerPath: String) =
         Ops.upscale(rgb, width, height, upscalerPath)
+
+    override suspend fun restore(
+        rgb: ByteArray, width: Int, height: Int, upscalerPath: String, factor: Int, onProgress: (Ops.Progress) -> Unit,
+    ) = Ops.restore(rgb, width, height, upscalerPath, factor, onProgress)
 
     override suspend fun sample(
         steps: Int, cfg: Double, seed: Int,
@@ -325,11 +352,12 @@ object BackendHost : OpHost {
         loras: List<Pair<String, Double>>,
         onProgress: (Ops.Progress) -> Unit,
         scheduler: String?,
+        control: DepthControl?,
     ) = Ops.generate(
         prompt = prompt, negative = negative, steps = steps, cfg = cfg, seed = seed,
         width = width, height = height, imagePng = imagePng, denoise = denoise,
         maskPng = maskPng, referencePngs = referencePngs, loras = loras,
-        onProgress = onProgress, scheduler = scheduler, pixels = true,
+        onProgress = onProgress, scheduler = scheduler, pixels = true, control = control,
     )
 
     override suspend fun ultrafix(
@@ -425,6 +453,17 @@ class NodeCtx(
     /** ⭐ Runs a flow of the app's own nodes on this node's turn, whatever model it needs. Null in tests and any runner that cannot. */
     val flow: InnerFlow? = null,
     val others: Others = Others(),
+    /**
+     * ⭐ Stops the loaded engine for a node that needs its memory; the next keyed node loads it again. Null where the rest
+     * of the graph needs the engine as it is (something it holds, an upscale), or the runner cannot load one.
+     */
+    val freeEngine: (suspend () -> Unit)? = null,
+    /**
+     * ⭐ Puts an upscale-only backend in the loaded engine's place, for the diffusion upscaler ([UpscalerSpec.diffusion]): it needs the
+     * NPU and the memory to itself. False: it did not start. The next keyed node loads its model again. Null where the graph still
+     * holds something in the engine.
+     */
+    val ownUpscaler: (suspend () -> Boolean)? = null,
 ) {
     /**
      * ⭐ Set by [dontCache]: this run's result must not be served again for the same params.
@@ -438,6 +477,13 @@ class NodeCtx(
         private set
 
     fun dontCache() { uncacheable = true }
+}
+
+/** ⭐ A node that never asks the engine for anything. ⚠ An Output that enlarges does. */
+internal fun runsWithoutEngine(n: Node): Boolean = when (n.type) {
+    LoadImageNode.name, PromptNode.name, com.abrah.nightmare.segment.CutoutNode.name -> true
+    MediaOutputNode.name -> !MediaOutputNode.autoUpscales(n)
+    else -> false
 }
 
 /** App resources on-device; the exact English fallback keeps headless JVM graph tests context-free. */
@@ -788,6 +834,8 @@ val NODE_TYPES: Map<String, NodeType> = (
         com.abrah.nightmare.portrait.AnimatePortraitNode,
         // ⭐ Music (`music.MusicNode`, ACE-Step 1.5; the engine is bundled, [com.abrah.nightmare.music.MusicEngine]).
         com.abrah.nightmare.music.MusicNode,
+        // ⭐ Remove background on BiRefNet, on the CPU.
+        com.abrah.nightmare.segment.CutoutNode,
         // ⭐ ComfyUI's nodes, one type each ([com.abrah.nightmare.api.comfy.ComfyCanvas]).
     ) + com.abrah.nightmare.api.comfy.ComfyCanvas.TYPES).associateBy { it.name }
 
@@ -802,10 +850,13 @@ val NODE_TYPES: Map<String, NodeType> = (
 class NodeCache(private val limit: Int = 16) {
     private val entries = LinkedHashMap<String, Value>(16, 0.75f, true)
 
-    val size get() = entries.size
+    // ⚠ Every access is locked: a download that ends beside a run empties this ([HarnessOps.dropNodeCache]) while the run reads it.
+    val size @Synchronized get() = entries.size
 
+    @Synchronized
     fun get(key: String): Value? = entries[key]
 
+    @Synchronized
     fun put(key: String, value: Value) {
         entries[key] = value
         while (entries.size > limit) {
@@ -829,12 +880,14 @@ class NodeCache(private val limit: Int = 16) {
      * decode's key still matches and the decode is skipped. The device check
      * predicts exactly that.
      */
+    @Synchronized
     fun prune(alive: (Value) -> Boolean): Int {
         val gone = entries.filterValues { !alive(it) }.keys.toList()
         gone.forEach { entries.remove(it) }
         return gone.size
     }
 
+    @Synchronized
     fun clear() = entries.clear()
 }
 
@@ -893,6 +946,10 @@ class Executor(
      * enough memory, a missing file) said only "could not load ContextKey(...)". Null in every JVM test.
      */
     private val switchRefusal: () -> String? = { null },
+    /** ⭐ Starts the upscale-only backend, for [NodeCtx.ownUpscaler]. */
+    private val upscaleServer: (suspend () -> Boolean)? = null,
+    /** ⭐ Stops the backend, for [NodeCtx.freeEngine]. Null in every JVM test that does not ask. */
+    private val stopEngine: (suspend () -> Unit)? = null,
     /**
      * ⭐ Why a value a node made may not be shown, or null ([ContentFilter.screen], `docs/ALPHA.md` §3). Called on
      * every port of every node that RAN and of every cache hit, before the value is cached or reaches [onValue].
@@ -952,7 +1009,8 @@ class Executor(
         for (n in order) {
             nodeTypes[n.id] = types[n.type]
                 ?: return GraphRun(emptyList(), emptyMap(), sinceMs(),
-                    "node \"${n.id}\": unknown type \"${n.type}\"")
+                    com.abrah.nightmare.canvas.REMOVED_TYPES[n.type]?.let { "$it is no longer in the app. Use another model in this flow." }
+                        ?: "node \"${n.id}\": unknown type \"${n.type}\"")
         }
 
         // ⚠ A wire naming an output port the upstream type does not declare is
@@ -1097,7 +1155,8 @@ class Executor(
                 val missing = node.inputs.filterValues { resolve(it) == null }
                 if (missing.isNotEmpty()) {
                     val r = NodeRun(node.id, node.type, Outcome.BLOCKED, 0,
-                        "waiting on " + missing.values.joinToString(", "))
+                        "waiting on " + missing.values.joinToString(", "),
+                        waits = missing.values.all { s -> runs.any { it.id == s.node && it.waits } })
                     runs += r; onNode(r)
                     continue
                 }
@@ -1228,6 +1287,14 @@ class Executor(
                             val tracked: suspend (ContextKey) -> Boolean = { k -> sw(k).also { ok -> if (ok) loaded = k } }
                             tracked
                         },
+                        freeEngine = stopEngine?.takeIf {
+                            switchKey != null && values.values.none { v -> v.values.any { it is Value.Handle } } &&
+                                scheduled.dropWhile { it.id != node.id }.drop(1).all { n ->
+                                    runsWithoutEngine(n) || runCatching { nodeTypes.getValue(n.id).contextKey(n) }.getOrNull() != null
+                                }
+                        }?.let { stop -> { stop(); loaded = null } },
+                        ownUpscaler = upscaleServer?.takeIf { switchKey != null && values.values.none { v -> v.values.any { it is Value.Handle } } }
+                            ?.let { up -> { up().also { loaded = null } } },
                         // ⭐ The clip so far goes the way a finished value does ([onValue]); the result replaces it.
                         // ⚠ Screened like the result ([screen]): a part the filter hides is not shown (a failed
                         // look hides it too). The result's own screen still fails the node.
@@ -1293,7 +1360,7 @@ class Executor(
                 } catch (e: NeedsInput) {
                     // ⭐ Waiting on a person — BLOCKED, and no graph error.
                     waiting = waiting ?: (node.id to (e.message ?: "needs you"))
-                    NodeRun(node.id, node.type, Outcome.BLOCKED, 0, e.message ?: "needs you")
+                    NodeRun(node.id, node.type, Outcome.BLOCKED, 0, e.message ?: "needs you", waits = true)
                 } catch (e: OthersFailed) {
                     // ⭐ The nodes to blame are marked; this one only waited for them.
                     if (stopped == null) {

@@ -5,14 +5,14 @@ original's build guide with the repository's address changed; it holds here as i
 
 ## The short way: the original's native libraries
 
-The native code is the same as in Nightmare Mobile 1.6.487, so it can be taken out of that release (42 MB, every file checked by its
+The native code is the same as in Nightmare Mobile 1.6.492, so it can be taken out of that release (31 MB, every file checked by its
 SHA-256). No Rust, no Ninja, no Qualcomm headers. In Git Bash on Windows, or on Linux, with JDK 17 or 21 and the Android SDK packages
-`platforms;android-35`, `build-tools;35.0.0`, `cmake;3.22.1`, `ndk;27.0.12077973`, and `cmake;4.1.2` and `ndk;29.0.14206865` for Foxlet:
+`platforms;android-37.1`, `build-tools;36.0.0`, `cmake;3.22.1`, `ndk;27.0.12077973`, and `cmake;4.1.2` and `ndk;29.0.14206865` for Foxlet:
 
 ```sh
 git clone https://github.com/oldthiefofwf-sys/dayhare.git
 cd dayhare
-bash tools/stage_from_release.sh      # the backend, the NPU runner, the music engines, the DSP skels
+bash tools/stage_from_release.sh      # the backend, the NPU runner, the DSP skels
 bash tools/fetch_quickjs.sh
 bash tools/build_foxlet.sh            # prompt translation, from its source
 ./gradlew assembleDebug
@@ -72,9 +72,9 @@ different and live: the DiT engine's patches against public upstream sources, ap
 | tool | version | used for |
 |---|---|---|
 | JDK | 17 | Gradle |
-| Android SDK | platform 35, build-tools 35 | the APK |
+| Android SDK | platform 37.1, build-tools 36 | the APK |
 | Android NDK | **27.2.12479018** (r27c) | the backend (`backend/build.sh`) |
-| Android NDK | 27.0.12077973 | the app's own native code (AGP 8.7.3's default) |
+| Android NDK | 27.0.12077973 | the app's own native code (`ndkVersion` in `app/build.gradle.kts`) |
 | Android NDK | 29.0.14206865 | Foxlet only |
 | CMake | 3.22.1 (SDK package) for the app; 3.22 or newer on PATH for the backend; 4.1.2 for Foxlet | |
 | Ninja | any recent | the backend |
@@ -99,7 +99,7 @@ curl https://sh.rustup.rs -sSf | sh -s -- -y
 rustup toolchain install 1.91.0 --profile minimal --target aarch64-linux-android
 
 # Android SDK packages (sdkmanager from the command-line tools; ANDROID_HOME set)
-sdkmanager "platforms;android-35" "build-tools;35.0.0" "cmake;3.22.1" "cmake;4.1.2" \
+sdkmanager "platforms;android-37.1" "build-tools;36.0.0" "cmake;3.22.1" "cmake;4.1.2" \
            "ndk;27.2.12479018" "ndk;27.0.12077973" "ndk;29.0.14206865"
 
 git clone https://github.com/oldthiefofwf-sys/dayhare.git

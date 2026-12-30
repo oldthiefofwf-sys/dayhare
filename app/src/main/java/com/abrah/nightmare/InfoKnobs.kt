@@ -40,6 +40,7 @@ object InfoKnobs {
      * @param padHidden the page shows no Pad choice for this node ([PadRule.hidesPadChoice])
      * @param padded the frame runs off the photo ([CropGeometry.photoInFrame]), so there are bars for Pad to fill
      * @param colours the run says Keep colours had its one part to act on ([com.abrah.nightmare.npu.WanParts.mark])
+     * @param wentOn its parts went on from each other's latents, where Keep colours does nothing ([com.abrah.nightmare.npu.WanParts.WENT_ON])
      * @param features a Swap model's features ([ModelFeatures]), null where nothing is gated by them
      */
     data class Facts(
@@ -50,7 +51,10 @@ object InfoKnobs {
         val padHidden: Boolean = false,
         val padded: Boolean = false,
         val colours: Boolean = false,
+        val wentOn: Boolean = false,
         val features: Set<String>? = null,
+        /** The ControlNet's picture is a ready pose, which no detector read ([com.abrah.nightmare.canvas.readyPoseOf]). */
+        val readyPose: Boolean = false,
     )
 
     /** Written by the caller itself, not by this rule. */
@@ -79,6 +83,8 @@ object InfoKnobs {
         com.abrah.nightmare.npu.WanParts.PARTS to 1.0,
         // ⚠ 0 rolls a new fix seed each Run, and that one is not kept: "Fix seed: 0" names no seed that was used.
         com.abrah.nightmare.detail.Detailer.FIX_SEED to 0.0,
+        // ⚠ The same, for a picture whose rolled one is not known; a kept one's is ([withRolledVariation]).
+        SdSampler.SUBSEED to 0.0,
     )
 
     /** ⭐ A choice that means off or automatic. */
@@ -117,14 +123,16 @@ object InfoKnobs {
             SdSampler.CONTROL_STRENGTH, SdSampler.CONTROL_IMAGE ->
                 cn && p[SdSampler.CONTROLNET].orEmpty().ifBlank { SwapInputs.NONE } != SwapInputs.NONE
             // ⚠ Only openpose reads a pose out of the photo.
-            SdSampler.POSE_DETECTOR -> cn && p[SdSampler.CONTROLNET] == SwapInputs.OPENPOSE
+            SdSampler.POSE_DETECTOR -> cn && !f.readyPose && p[SdSampler.CONTROLNET] == SwapInputs.OPENPOSE
+            // ⚠ Only a ready pose in text to image is drawn on the person's own body.
+            OwnBody.PARAM -> cn && p[SdSampler.CONTROLNET] == SwapInputs.OPENPOSE && !f.image
             // ⚠ IP-Adapter reads a reference, wired or picked, and nothing without one.
             SdSampler.IP_ADAPTER -> ip && ipReference
             SdSampler.IP_SCALE, SdSampler.IP_IMAGE -> ip && ipReference && p[SdSampler.IP_ADAPTER] != IpAdapter.NONE
             SdSampler.LORAS -> f.features?.contains(ModelFeatures.LORA) ?: true
             com.abrah.nightmare.npu.WanParts.PART_PROMPTS -> com.abrah.nightmare.npu.WanParts.countOf(p) > 1
             // ⭐ One part from a picture is held too, since the run that says so ([Facts.colours]).
-            com.abrah.nightmare.npu.WanParts.KEEP_COLOURS -> com.abrah.nightmare.npu.WanParts.countOf(p) > 1 || f.colours
+            com.abrah.nightmare.npu.WanParts.KEEP_COLOURS -> !f.wentOn && (com.abrah.nightmare.npu.WanParts.countOf(p) > 1 || f.colours)
             MaskCropNode.ONLY_MASKED, PasteNode.STITCH, "grow", "feather" -> f.mask
             AddObjects.ENABLE -> f.objects
             // ⭐ "A Score typed in wins" over the Cover ([com.abrah.nightmare.music.MusicNode]).

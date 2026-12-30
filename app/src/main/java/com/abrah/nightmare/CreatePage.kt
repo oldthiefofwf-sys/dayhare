@@ -8,6 +8,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.asImageBitmap
@@ -20,6 +21,7 @@ import com.abrah.nightmare.ui.CreateScreen
 import com.abrah.nightmare.ui.CreateView
 import com.abrah.nightmare.ui.UpscalePicker
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** ⭐ The text-to-image page on the phone: [CreateScreen] on [HarnessViewModel.create], and the dialogs it opens. */
@@ -29,6 +31,7 @@ internal fun CreatePage(vm: HarnessViewModel) {
     val askToNotify = com.abrah.nightmare.ui.rememberNotifyAsk()
     // ⚠ Again when the installed models change: a download that has just ended is one to draw with.
     LaunchedEffect(vm.modelRows) { s.open() }
+    val scope = rememberCoroutineScope()
     val spec = s.spec
     val models = remember(vm.modelRows) { s.models() }
     val sizes = remember(spec?.id, vm.modelRows) { spec?.let(s::sizes).orEmpty() }
@@ -46,6 +49,7 @@ internal fun CreatePage(vm: HarnessViewModel) {
             shots = s.shots.map { p -> vm.imageFor(p.imageId) ?: vm.kept.firstOrNull { it.imageId == p.imageId }?.let { vm.resultImage(it.id) } },
             shown = s.shown, favourite = kept?.favourite == true, kept = kept != null, enlarging = vm.upscalingResult != null,
             lastSeed = s.lastSeed, estimateMs = remember(s.form, s.shots) { s.estimateMs() }, error = s.error,
+            finish = if (s.generating && FinishNow.shown) FinishNow.enabled else null,
         ),
         CreateActions(
             edit = s::edit, model = s::choose, generate = { askToNotify(); s.generate() }, cancel = vm::requestCancelRun, show = s::show,
@@ -55,7 +59,7 @@ internal fun CreatePage(vm: HarnessViewModel) {
             share = { kept?.let { vm.shareResultImage(it.id) } },
             enlarge = { enlarge = true }, delete = { delete = true }, loras = { loras = true },
             nodes = vm::openCreateInNodes, models = { vm.openDestination(MainView.MODELS) }, settings = { vm.setCanvasVisible(false) },
-            dismissError = s::dismissError,
+            dismissError = s::dismissError, finish = { scope.launch { FinishNow.ask() } },
         ),
     )
     if (enlarge && kept != null) UpscalePicker(

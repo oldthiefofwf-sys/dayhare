@@ -59,17 +59,25 @@ data class ModelV(
     val guidancePatches: List<Pair<String, String>> = emptyList(),
 )
 
-/** ⭐ A text encoder: a checkpoint's own ([owner]), or files loaded beside it. */
-class ClipV(val owner: ModelSpec?, val parts: List<ComfyPart>, val from: String)
+/** ⭐ A text encoder: a checkpoint's own ([owner]; [song] for a music model that is one file), or files loaded beside it. */
+class ClipV(val owner: ModelSpec?, val parts: List<ComfyPart>, val from: String, val song: ComfySong? = null)
 
-class VaeV(val owner: ModelSpec?, val part: ComfyPart?, val from: String)
+class VaeV(val owner: ModelSpec?, val part: ComfyPart?, val from: String, val song: ComfySong? = null)
+
+/**
+ * ⭐ The score (or the plan) AceMusicFlashGenerateABC stands for. The engine writes it and sings from it in one go and gives out no text of it, so what
+ * goes along the wire says only that there is to be one, and for which words.
+ */
+class ScoreV(val caption: String, val lyrics: String, val seed: Long) {
+    override fun toString() = "(the phone's engine writes this while it makes the song, and keeps it to itself)"
+}
 
 class ControlV(val type: String?, val name: String)
 
 /** ⭐ A model that tells the subject of a picture from its background. */
-class RemoverV(val spec: ModelSpec)
+class RemoverV(val remover: ComfyRemover)
 
-class ControlUse(val type: String?, val name: String, val image: ImageV, val strength: Double, val node: String)
+class ControlUse(val type: String?, val name: String, val image: ImageV, val strength: Double, val node: String, val start: Double = 0.0, /** Null where the node has no such setting. */ val end: Double? = null)
 
 /** ⭐ A prompt with what is attached to it. [clip] is null for an empty conditioning. */
 data class CondV(
@@ -134,6 +142,6 @@ fun typeOf(v: Any?): String = when (v) {
     is MaskV -> "MASK"; is ModelV -> "MODEL"; is ClipV -> "CLIP"; is VaeV -> "VAE"
     is CondV -> "CONDITIONING"; is LatentV -> "LATENT"; is ControlV -> "CONTROL_NET"; is ComfyUpscaler -> "UPSCALE_MODEL"; is RemoverV -> "BACKGROUND_REMOVAL"
     is SamplerV -> "SAMPLER"; is SigmasV -> "SIGMAS"; is NoiseV -> "NOISE"; is GuiderV -> "GUIDER"
-    is Long, is Int -> "INT"; is Double -> "FLOAT"; is Boolean -> "BOOLEAN"; is String -> "STRING"
+    is Long, is Int -> "INT"; is Double -> "FLOAT"; is Boolean -> "BOOLEAN"; is String, is ScoreV -> "STRING"
     else -> "*"
 }

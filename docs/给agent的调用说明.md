@@ -13,7 +13,7 @@
 
 ```sh
 curl --noproxy '*' http://<手机地址>:8821/info
-# {"app":"nightmare","version":"1.6.487-dayhare.1","api":1,"comfyui":"0.50.0","busy":false}
+# {"app":"nightmare","version":"1.6.492-dayhare.1","api":1,"comfyui":"0.50.0","busy":false}
 ```
 
 `busy` 是 true 表示正在画图。回答里有 `comfyui` 这一项，就能用 ComfyUI 接口。
@@ -44,7 +44,7 @@ http://<手机地址>:8821/t/<令牌>/comfy
 ## 规矩
 
 1. 工作流必须是 **API 格式**：`{"节点编号": {"class_type": "…", "inputs": {…}}}`。网页里普通保存的那种（有 `nodes`、`links`）会被拒绝。
-2. 只写 ComfyUI 自带的常用节点，手机上没有任何第三方节点。拿不准就查一个：`GET /object_info/<节点名>`。不带节点名会列出全部 153 个，有 100 KB 以上，别整份读进来。
+2. 只写 ComfyUI 自带的常用节点，手机上没有任何第三方节点。拿不准就查一个：`GET /object_info/<节点名>`。不带节点名会列出全部 158 个，有 100 KB 以上，别整份读进来。
 3. 模型和 LoRA 只写手机上有的，先查再写。
 4. 被拒绝（400）时什么都没画。`error.message` 一次列出所有问题，每条后面的 `Use instead` 就是该换成什么。照着改完再发，不要猜。
 5. 回答里的 `notes` 是「照做了，但有一点不一样」，例如尺寸换成了最近的一档。和用户有关的转告用户。
@@ -192,6 +192,9 @@ python send.py flow.json
 | Krea 2 Turbo，1024×1536，12 步，四个 LoRA | 4 分半 |
 | Anima 2.9B（比如导入的 Anime Coloring 2.0），1024×1024，28 步，cfg 4 | 3 分钟 |
 | 同上，挂 Anima 2.9B 的加速 LoRA，8 步，cfg 1 | 35 秒 |
+| ACE-Music V1 Flash，30 秒的歌 | 1 分半；先写谱 2 分 20 秒 |
+| 同上，60 秒的歌，先写谱 | 4 分半 |
+| 同上，180 秒的歌（最长），先写谱 | 约 12 分半 |
 
 手机发热时会更慢。先用 1024×1024 看效果，满意了再画大的。
 
@@ -227,11 +230,12 @@ python send.py flow.json
 - **改图**（FLUX.2 Klein、Qwen Image 2.1、FLUX.3 Klein、Fibo 2、MiniMax H3 Image）：`LoadImage` → `VAEEncode` → `ReferenceLatent` 接在提示词后面，`denoise` 1.0，最多 4 张参考图。提示词直接写要改什么。
 - **局部重绘**：把要重画的地方在 PNG 里擦成透明，`LoadImage` 的第二个输出就是遮罩，接 `VAEEncodeForInpaint` 或 `SetLatentNoiseMask`。或者另传一张黑白图，用 `LoadImageMask`，`channel` 写 `red`，白色是要重画的地方。遮罩外面保持原图。
 - **放大**：`UpscaleModelLoader` + `ImageUpscaleWithModel`，结果最长边 4096。
-- **去背景**：`LoadBackgroundRemovalModel` + `RemoveBackground`，再接 `InvertMask` 和 `JoinImageWithAlpha`。要先装 RMBG 3.0。
-- **ControlNet**：只有 SD 1.5 Swap 和 SDXL Swap 模型能用，canny、depth、openpose 三种，一次一个，`ControlNetApplyAdvanced`。深度和姿势可以直接给照片，手机自己会算。
+- **去背景**：`LoadBackgroundRemovalModel` + `RemoveBackground`，再接 `InvertMask` 和 `JoinImageWithAlpha`。要先在“模型”页装 BiRefNet（182 MB，几秒一张）或 RMBG 3.0，不知道装了哪个就写 `birefnet.safetensors`，手机会用有的那个。
+- **ControlNet**：SD 1.5 Swap 和 SDXL Swap 模型能用 canny、depth、openpose 三种，Anima 2B（Turbo 1.1、Turbo 1.2b）能用 depth 和 openpose（一个文件，568 MB，在“模型”页下载），Anima 2.9B（包括 Anime Coloring 2.0）不能用，一次一个，用 `ControlNetApplyAdvanced`。深度和姿势可以直接给照片，手机自己会算。Anima 上 `end_percent` 有效，作者建议 `strength` 0.8、`end_percent` 0.5；别的模型每一步都生效。
 - **视频**（要先装视频模型）：Wan 2.2 5B 用 `Wan22ImageToVideoLatent`（接 `start_image` 就是图生视频），Wan 2.2 14B 用 `WanImageToVideo`，MiniMax H3 用 `MiniMaxH3ImageToVideo`（自带声音）；后面都是 `KSampler` → `VAEDecode` → `CreateVideo` → `SaveVideo`。成品在 `outputs.<节点编号>.images` 里。
 - **动作迁移**：视频先用 `/upload/image` 传上来（字段名还是 `image`），`LoadVideo` → `GetVideoComponents` → `Wan22FunControlToVideo` 的 `control_video`。
 - **歌**（要先装 ACE-Step 1.5）：`TextEncodeAceStepAudio1.5` + `EmptyAceStep1.5LatentAudio` → `KSampler` → `VAEDecodeAudio` → `SaveAudioAdvanced`。成品在 `outputs.<节点编号>.audio` 里。
+- **歌，用 ACE-Music V1 Flash**（要先装它，只在骁龙 8 Elite、8 Elite Gen 5、8 Gen 5 上能跑）：`CheckpointLoaderSimple`（`ace_music_v1_flash`）→ `TextEncodeAceMusicFlash`（`caption` 写风格、速度、调式和用什么语言唱，`lyrics` 写歌词，`duration` 是秒数）→ `EmptyAceMusicFlashLatentAudio`（`seconds` 接上一个节点的第二个输出）→ `KSampler`（15 步，`cfg` 1，`ab3`）→ `VAEDecodeAudio` → `SaveAudioAdvanced`。`use_abc` 写 `true` 会先写谱再唱。不收 LoRA，也不收自己写的 ABC 谱。
 
 拿得到源码的话，`examples/comfyui/` 里每一种都有能直接发的工作流，`docs/支持的ComfyUI节点.md` 是全部节点的清单。
 
@@ -472,5 +476,7 @@ curl -H "$AUTH" -X POST $PHONE/tools/save_flow  -d '{"name": "fox"}'
 
 - **流式**：`/run`、`/tools/run`、`/tools/download_lora` 也可以加 `"stream": true`（和 `wait` 二选一），用 server-sent events 一步步告诉你，最后一条是 `done` 或 `error`。第一条 `start` 就带任务编号，记下来。没有动静时每 10 秒会来一行以 `:` 开头的注释，说明还活着，忽略它就好。用 curl 要加 `-N`，不然看不到中间的输出。你的工具如果要等命令结束才给输出，就别用流式，用上面的「先提交，再查进度」。
 - **停下**：`POST /cancel`，停掉正在画的图或正在下的 LoRA。
+- **提前收尾**：`POST /sdapi/v1/skip`，正在画的这张画完当前一步就出图，后面的照常画。Krea 2、Anima 这类 DiT 模型才行，SD 1.5 和 SDXL 上没有作用。
+- **看图提问**：`POST /describe`，body 是 `{"image": "<base64 或 /results/ 地址>", "prompt": "问题"}`，手机上的 Qwen3-VL 4B 用文字回答。要先在“模型”页装它。
 - **409 正在渲染**：一次只能画一张。回答里有 `run` 就跟着它查；没有就是用户自己在应用里画图，或者有 ComfyUI 工作流在画、在排队（`GET /queue` 看得到），等一会儿再试。
-- **只会 Stable Diffusion WebUI 接口的程序**：地址填 `http://<手机地址>:8821/t/<令牌>`，用 `/sdapi/v1/txt2img`。只有文生图，没有 Hires. fix（`enable_hr` 不起作用）和图生图，要这两样就用 ComfyUI 接口。LoRA 写在提示词里：`<lora:fox:0.8>`（名字不带 `.safetensors`）。这种写法里名字写错会被跳过，图照画，`info` 里的 `warnings` 会写出来。LoRA 列表在 `/sdapi/v1/loras`，进度在 `/sdapi/v1/progress`，超时了用 `GET /runs/last` 找回那张图。
+- **只会 Stable Diffusion WebUI 接口的程序**：地址填 `http://<手机地址>:8821/t/<令牌>`，用 `/sdapi/v1/txt2img`。只有文生图，没有 Hires. fix（`enable_hr` 不起作用）和图生图，要这两样就用 ComfyUI 接口。LoRA 写在提示词里：`<lora:fox:0.8>`（名字不带 `.safetensors`）。这种写法里名字写错会被跳过，图照画，`info` 里的 `warnings` 会写出来。LoRA 列表在 `/sdapi/v1/loras`，进度在 `/sdapi/v1/progress`，停下用 `POST /sdapi/v1/interrupt`，超时了用 `GET /runs/last` 找回那张图。

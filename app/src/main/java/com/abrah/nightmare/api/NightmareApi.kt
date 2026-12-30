@@ -22,6 +22,7 @@ import org.json.JSONObject
  * | `POST /cancel` | stops the API's render, and its LoRA download |
  * | `GET /loras` | the installed LoRAs: file name, base model, note, trigger words |
  * | `GET /tools`, `POST /tools/<name>` | the chat's tools ([ApiTools]): LoRAs found, downloaded and deleted, a flow built node by node |
+ * | `POST /describe` | [DescribeRequest]: a question about a picture, answered by the vision model (also `/vlm`) |
  * | `/sdapi/v1/…` | Automatic1111's txt2img, sd-models, options, samplers, progress ([A1111]) |
  * | `/prompt`, `/ws`, `/history`…, and all of it under `/comfy/` | ComfyUI's own API and workflows ([comfy.ComfyApi]) |
  *
@@ -46,7 +47,7 @@ class NightmareApi(private val ctx: Context) {
     ).also { said = it::said }
 
     /** ⭐ Automatic1111's calls ([A1111]), for apps that speak only that (Layla). */
-    private val a1111 = A1111(core)
+    private val a1111 = A1111(core) { comfy.interrupt(); core.cancel() }
 
     /** ⭐ The chat's tools ([ApiTools]), on a canvas of the API's own. */
     private val tools = ApiTools(ctx, core, ApiCanvas(ctx, core.ops::nodeTypes))
@@ -114,11 +115,13 @@ class NightmareApi(private val ctx: Context) {
             req.method == "GET" && parts == listOf("loras") -> res.json(200, tools.call("list_loras").toString())
             req.method == "GET" && parts == listOf("tools") -> res.json(200, tools.list().toString())
             req.method == "POST" && parts.size == 2 && parts[0] == "tools" -> tool(parts[1], req.text(), res)
+            req.method == "POST" && (parts == listOf("describe") || parts == listOf("vlm")) ->
+                res.json(200, core.describe(DescribeRequest.parse(req.text())).toString())
             req.method == "GET" && parts.size == 3 && parts[0] == "results" -> {
                 val f = core.resultFile(parts[1], parts[2])
                 res.send(200, if (f.name.endsWith(".mp4")) "video/mp4" else "image/png", f.readBytes())
             }
-            parts.isEmpty() || parts[0] !in setOf("models", "flows", "run", "runs", "cancel", "results", "loras", "tools") ->
+            parts.isEmpty() || parts[0] !in setOf("models", "flows", "run", "runs", "cancel", "results", "loras", "tools", "describe", "vlm") ->
                 throw ApiError(404, "no such endpoint: ${req.path}")
             else -> throw ApiError(405, "${req.method} is not allowed on ${req.path}")
         }

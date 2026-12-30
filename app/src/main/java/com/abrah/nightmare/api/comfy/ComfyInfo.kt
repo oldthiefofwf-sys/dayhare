@@ -27,6 +27,7 @@ class ComfyInfo(private val phone: ComfyPhone, private val files: ComfyFiles? = 
         i.step?.let { o.put("step", number(it)) }
         if (i.multiline) o.put("multiline", true)
         if (i.lazy) o.put("lazy", true)
+        if (i.idle) o.put("advanced", true)
         i.tip?.let { o.put("tooltip", it) }
         i.grow?.let { g ->
             val first = g.names?.first() ?: (g.prefix + "1")

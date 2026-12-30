@@ -99,6 +99,19 @@ class MusicFlashTest {
         assertFalse("no tempo, key or score", a.any { "bpm" in it || "keyscale" in it || "generate_score" in it })
     }
 
+    /** ⭐ What ComfyUI's nodes ask for beside that. ⚠ A song without either keeps its command line to the letter, which is also what a kept song is found by. */
+    @Test
+    fun aScoreFirstAndTheOtherSamplerAreAskedForOnlyWhenSaid() {
+        val p = mapOf(MusicNode.MODEL to MusicNode.FLASH, MusicNode.SECONDS to "30", "seed" to "7")
+        fun args(vararg more: Pair<String, String>) = MusicAudio.flashArgs(MusicNode.requestOf(p + more, "jazz trio"), "m", "o", 4)
+        assertEquals(args(), args(MusicNode.FLASH_SCORE to "false", MusicNode.FLASH_SAMPLER to "ab3"))
+        val both = args(MusicNode.FLASH_SCORE to "true", MusicNode.FLASH_SAMPLER to "euler")
+        assertEquals(listOf("generate_score=true", "sampler_mode=euler"), both - args().toSet())
+        for (o in both - args().toSet()) assertEquals("--request-option", both[both.indexOf(o) - 1])
+        val ace = MusicNode.requestOf(p + (MusicNode.MODEL to MusicNode.TURBO) + (MusicNode.FLASH_SCORE to "true") + (MusicNode.FLASH_SAMPLER to "euler"), "x")
+        assertFalse("ACE-Step has neither", ace.flashScore || ace.flashSampler.isNotEmpty())
+    }
+
     @Test
     fun theExecPlanKeepsTheDitOnTheNpuUnderTheCap() {
         val capped = "\"params\":{\"cpu_fallback\":true,\"threads\":4,\"max_cpu_gflop\":1}}"

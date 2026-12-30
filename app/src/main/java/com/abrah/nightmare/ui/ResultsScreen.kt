@@ -166,6 +166,8 @@ fun ResultsScreen(
     /** ⚠ Thumbnails are decoded lazily by the caller and may not be ready yet. */
     thumbnailFor: (String) -> ImageBitmap?,
     onOpenFlow: (Result) -> Unit,
+    /** ⭐ False while a run has the canvas: Open flow is greyed, its hold still says what it is. */
+    canOpenFlow: Boolean = true,
     /**
      * ⭐ Open [Result] full screen, with the list the grid shows (Favourites and the filter applied): the one a swipe
      * pages through. GitHub #137: a favourite's swipe ran on into pictures that were not favourites.
@@ -282,7 +284,7 @@ fun ResultsScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    androidx.compose.material3.CircularProgressIndicator(
+                    StudioCircularProgress(
                         Modifier.size(16.dp), strokeWidth = 2.dp,
                     )
                     Text(
@@ -636,11 +638,11 @@ fun ResultsScreen(
                 // than the seven icons before it — for no difference in what it
                 // does. ⚠ Still the flow ICON and never the words (the user,
                 // 2026-09-17, twice).
-                HintIconButton(onClick = { onOpenFlow(shown) }, hint = stringResource(R.string.open_flow), modifier = small) {
+                HintIconButton(onClick = { onOpenFlow(shown) }, hint = stringResource(R.string.open_flow), modifier = small, enabled = canOpenFlow) {
                     Icon(
                         ShareFlowIcon,
                         contentDescription = null,
-                        tint = onSurface,
+                        tint = if (canOpenFlow) onSurface else onSurface.copy(alpha = 0.38f),
                     )
                 }
             }
@@ -676,6 +678,7 @@ fun ResultsScreen(
             columns = androidx.compose.foundation.lazy.grid.GridCells.Adaptive(RESULT_THUMB_MIN),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = LocalSheetTail.current),
             modifier = gridModifier,
         ) {
             items(items.size, key = { items[it].id }) { i ->
@@ -858,6 +861,8 @@ fun ResultViewer(
     detailsFor: (Result) -> List<Pair<String, String>>,
     onDismiss: () -> Unit,
     onOpenFlow: (Result) -> Unit,
+    /** ⭐ False while a run has the canvas: Open flow is greyed, its hold still says what it is. */
+    canOpenFlow: Boolean = true,
     /** ⭐ GitHub #33: what its Info can send to the open flow ([InfoTransfer]). */
     transferFor: (Result) -> InfoTransfer? = { null },
     /** ⭐ Diagnose from its Info ([ResultInfoDialog]): null where it cannot be. */
@@ -953,12 +958,7 @@ fun ResultViewer(
     val pictureCentre = androidx.compose.runtime.rememberUpdatedState(
         androidx.compose.ui.geometry.Offset(box.width / 2f, roomTopPx + (box.height - roomTopPx - roomBottomPx) / 2f),
     )
-    // ⭐ A JUMP, not `animateScrollToPage`: the tester asked for no animation (Saved #7314), and a jump cannot be
-    // cancelled half way by the next quick tap (the Results grid's lesson, 2026-10-10).
-    val edgeTap: (Int) -> Unit = { side ->
-        val to = pager.currentPage + side
-        if (to in items.indices) frameScope.launch { pager.scrollToPage(to) }
-    }
+    val edgeTap = com.abrah.nightmare.canvas.edgeTapPages(pager, frameScope)
 
     Box(
         Modifier
@@ -1277,11 +1277,11 @@ fun ResultViewer(
             // twice: the icon was clipped away and only the fill was left.
             // Exactly the overflow that made the ⓘ a dot on the inspector row
             // (`PictureActions`), which is why the whole row is 32dp now.
-            HintIconButton(onClick = { onOpenFlow(current) }, hint = stringResource(R.string.open_flow), modifier = viewerIcon) {
+            HintIconButton(onClick = { onOpenFlow(current) }, hint = stringResource(R.string.open_flow), modifier = viewerIcon, enabled = canOpenFlow) {
                 Icon(
                     ShareFlowIcon,
                     contentDescription = null,
-                    tint = androidx.compose.ui.graphics.Color.White,
+                    tint = androidx.compose.ui.graphics.Color.White.copy(alpha = if (canOpenFlow) 1f else 0.38f),
                 )
             }
         }
@@ -1553,7 +1553,7 @@ fun ResultInfoDialog(
     var askingDiagnose by remember { mutableStateOf(false) }
     var showingLog by remember { mutableStateOf(false) }
     if (showingLog && log != null) {
-        ErrorDetails(log, onDismiss = { showingLog = false }, title = R.string.full_log)
+        ErrorDetails(log, com.abrah.nightmare.ErrorReport.Kind.LOG, onDismiss = { showingLog = false })
         return
     }
     if (askingDiagnose && onDiagnose != null) {
@@ -1755,7 +1755,7 @@ fun UpscalePicker(
                 val tooBig = stringResource(R.string.upscale_scale_too_big, com.abrah.nightmare.UpscaleNode.MAX_OUT_EDGE)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     for (s in 2..com.abrah.nightmare.UpscaleNode.NATIVE_SCALE) {
-                        androidx.compose.material3.FilterChip(
+                        StudioFilterChip(
                             selected = scale == s,
                             onClick = {
                                 if (fits(s)) upscaleScale = s
@@ -1778,7 +1778,7 @@ fun UpscalePicker(
                     val upscalerAbout = u.spec.aboutRes?.let { stringResource(it) } ?: u.spec.about
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
-                            Text(upscalerLabel, color = MaterialTheme.colorScheme.onSurface)
+                            NameWithInfo(upscalerLabel, upscalerAbout, column = true)
                             // ⭐ GitHub #189: the model behind the button, as Settings names it.
                             if (u.slot != null) {
                                 Text(
@@ -1786,7 +1786,6 @@ fun UpscalePicker(
                                     style = NoteTextStyle, color = MaterialTheme.studio.accentText, maxLines = 1,
                                 )
                             }
-                            Text(upscalerAbout, style = NoteTextStyle, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
                         }
                         // ⭐ GitHub #189: a SPLIT button ([UpscaleSplitButton], the one the Output node's Upscale
                         // dialog draws too). The main part acts (Use, or the download).
@@ -1815,9 +1814,9 @@ fun UpscalePicker(
                 onUltraFix?.let { go ->
                     val big = width == null || height == null || minOf(width, height) >= 512
                     androidx.compose.material3.HorizontalDivider(color = MaterialTheme.colorScheme.outline)
-                    Text(stringResource(R.string.ultrafix_section), style = MaterialTheme.typography.titleSmall)
-                    Text(
-                        stringResource(if (big) R.string.ultrafix_about else R.string.ultrafix_needs),
+                    NameWithInfo(stringResource(R.string.ultrafix_section), stringResource(R.string.ultrafix_about), style = MaterialTheme.typography.titleSmall)
+                    if (!big) Text(
+                        stringResource(R.string.ultrafix_needs),
                         style = NoteTextStyle, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     StudioOutlinedButton(onClick = go, enabled = big) { Text(stringResource(R.string.ultrafix_open)) }
@@ -1848,13 +1847,17 @@ internal fun UpscaleSplitButton(
 ) {
     val choose = onChoose?.takeIf { u.slot != null && u.choices.size > 1 }
     val shape = if (choose != null) {
-        RoundedCornerShape(topStart = Radius.control, bottomStart = Radius.control, topEnd = 4.dp, bottomEnd = 4.dp)
-    } else RoundedCornerShape(Radius.control)
+        RoundedCornerShape(topStart = splitCorner(), bottomStart = splitCorner(), topEnd = 4.dp, bottomEnd = 4.dp)
+    } else RoundedCornerShape(splitCorner())
     Row(modifier, horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
         main(shape)
         if (choose != null) UpscalerDropdownPart(u, buttonName, filled, choose)
     }
 }
+
+/** ⭐ The split button's outer corners: Expressive's pill (half of 48dp) with the Material 3 style on. Its 4dp joint is the same in both. */
+@Composable
+private fun splitCorner() = if (LocalMaterial3.current) 24.dp else Radius.control
 
 /**
  * ⭐⭐ **The dropdown half of an upscale button** (GitHub #189, the user 2026-12-17): joined to the main part's right
@@ -1871,7 +1874,7 @@ private fun UpscalerDropdownPart(
 ) {
     val slot = u.slot ?: return
     var open by remember { mutableStateOf(false) }
-    val shape = RoundedCornerShape(topStart = 4.dp, bottomStart = 4.dp, topEnd = Radius.control, bottomEnd = Radius.control)
+    val shape = RoundedCornerShape(topStart = 4.dp, bottomStart = 4.dp, topEnd = splitCorner(), bottomEnd = splitCorner())
     val pad = PaddingValues(0.dp)
     val icon: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit = {
         Icon(Icons.Filled.KeyboardArrowDown, contentDescription = stringResource(R.string.upscale_cd_choose_model, buttonName))

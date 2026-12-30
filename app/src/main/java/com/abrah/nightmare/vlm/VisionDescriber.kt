@@ -199,14 +199,22 @@ object VisionDescriber : DescribeModel {
     }
 
     /** ⭐⭐ The source a call runs on ([PromptSources.pick]): a picture for Describe, none for Enhance. Null = none here. */
-    internal fun source(ctx: Context, picture: Boolean): PromptSources.Source? {
+    internal fun source(ctx: Context, picture: Boolean): PromptSources.Source? =
+        // ⭐ Enhance alone has a choice (the user, 2026-12-27); Describe keeps the order.
+        PromptSources.pick(sources(ctx), picture, env(ctx), sourcePin, if (picture) null else EnhanceSettings.model(ctx))
+
+    /** ⭐ The models Enhance's window offers ([PromptSources.choices]). */
+    internal fun enhanceChoices(ctx: Context): List<PromptSources.Source> = PromptSources.choices(sources(ctx), env(ctx))
+
+    private fun env(ctx: Context): PromptSources.Env {
         val caps = runCatching { DeviceProbe.caps() }.getOrNull()
-        val env = PromptSources.Env(
-            twoSessions = (devicesOverride ?: caps?.let { devicesFor(it) }) == TWO_SESSIONS,
+        val devices = devicesOverride ?: caps?.let { devicesFor(it) }
+        return PromptSources.Env(
+            twoSessions = devices == TWO_SESSIONS,
+            oneSession = devices == "HTP0",
             ramBytes = caps?.ramBytes ?: 0L,
             failedHere = { learnedDevices(ctx, it) == "none" },
         )
-        return PromptSources.pick(sources(ctx), picture, env, sourcePin)
     }
 
     /** ⭐ Enhance can run now: a source and the engine. */
@@ -266,6 +274,9 @@ object VisionDescriber : DescribeModel {
      */
     val live = kotlinx.coroutines.flow.MutableStateFlow("")
 
+    /** ⭐ Enhance is writing: its dialog comes back when a tap on the model popup started it ([com.abrah.nightmare.canvas.EnhanceToggle]). */
+    internal val rewriting = kotlinx.coroutines.flow.MutableStateFlow(false)
+
     private val asks = Asks()
 
     /** ⭐ Audit A14-4: the dialog's Cancel. The model stops at its next word, and what it was asked is not answered. */
@@ -283,6 +294,36 @@ object VisionDescriber : DescribeModel {
             synchronized(answering) { if (answering.decrementAndGet() == 0 && trimOwed) { trimOwed = false; end() } }
         }
     }
+
+    /** Not now: a job holds the memory, or another answer is being written. The same question can work later. */
+    internal class Busy(message: String) : IOException(message)
+
+    /**
+     * ⭐ [block] as the one question at work, or [Busy]: a caller on the network is told, where the app's own dialogs wait their turn.
+     * ⚠ Never [whileLaunching]: a script asking without a pause slipped in between two looks of a Run's wait ([release]), or into the
+     * seconds after it, when the memory the checkpoint is about to take still looks free. The app's own Describe is not held to it:
+     * on a phone with room for both it works in those seconds too.
+     */
+    internal fun <T> onlyIfIdle(block: () -> T): T {
+        synchronized(answering) {
+            if (launching > 0) throw Busy(RENDERING)
+            if (answering.get() > 0) throw Busy(ANSWERING)
+            answering.incrementAndGet()
+        }
+        // ⚠ Counted once more by [whileAnswering], whose end does the owed [trim]; so this one's place is given back inside it.
+        return whileAnswering { answering.decrementAndGet(); block() }
+    }
+
+    /** How many launches are under way ([whileLaunching]; one can be inside another). Guarded by [answering]. */
+    private var launching = 0
+
+    /** ⭐ [block] makes room for a checkpoint and starts it: until it is up (or has failed), [onlyIfIdle] lets no question in. */
+    internal suspend fun <T> whileLaunching(block: suspend () -> T): T {
+        synchronized(answering) { launching++ }
+        try { return block() } finally { synchronized(answering) { launching-- } }
+    }
+
+    internal const val ANSWERING = "the vision model is writing another answer. Try again when it is done"
 
     /** ⚠ A [trim] asked under an answer: done when the answer is there, or ~4 GB stayed loaded beside the render for 90 s. */
     private var trimOwed = false
@@ -341,19 +382,22 @@ object VisionDescriber : DescribeModel {
      * ⭐ The prompt for [photo] in [style], or null. Blocking (the describe paths call it off the main thread).
      * [onPart] sees the answer as it streams.
      */
-    fun describe(context: Context, photo: Bitmap, style: VisionPrompts.Style, onPart: (String) -> Unit = {}): String? {
+    fun describe(context: Context, photo: Bitmap, style: VisionPrompts.Style, onPart: (String) -> Unit = {}): String? =
+        VisionPrompts.finish(style, look(context, photo, VisionPrompts.ask(style), onPart))
+
+    /** ⭐ The model's own words on [photo] for [question]: [describe], and the local API's `POST /describe` (GitHub #233). Blocking. */
+    fun look(context: Context, photo: Bitmap, question: VisionPrompts.Ask, onPart: (String) -> Unit = {}): String {
         val ctx = context.applicationContext
         val source = sourceFor(ctx, picture = true)
         val ask = asks.next()
         // ⚠ A file per question: a second describe overwrote the pixels a cancelled one had not read yet.
         val rgbFile = File(ctx.cacheDir, "vlm-in-$ask.rgb")
-        val (w, h) = writeRgb(photo, rgbFile)
-        val raw = try {
-            run(ctx, source, ask, VisionPrompts.ask(style), rgbFile, w, h, onPart)
+        try {
+            val (w, h) = writeRgb(photo, rgbFile)
+            return run(ctx, source, ask, question, rgbFile, w, h, onPart)
         } finally {
             rgbFile.delete()
         }
-        return VisionPrompts.finish(style, raw)
     }
 
     /**
@@ -363,7 +407,12 @@ object VisionDescriber : DescribeModel {
      */
     fun rewrite(context: Context, ask: VisionPrompts.Ask, onPart: (String) -> Unit = {}): String {
         val ctx = context.applicationContext
-        return run(ctx, sourceFor(ctx, picture = false), asks.next(), ask, null, 0, 0, onPart)
+        rewriting.value = true
+        try {
+            return run(ctx, sourceFor(ctx, picture = false), asks.next(), ask, null, 0, 0, onPart)
+        } finally {
+            rewriting.value = false
+        }
     }
 
     private fun run(
@@ -388,7 +437,8 @@ object VisionDescriber : DescribeModel {
         val first = Route(devices, visionNpu = !visionOnCpu && !learnedVisionCpu(ctx, source) && devices != "none")
         // ⚠ Still loaded from the answer before: its memory is taken already, and asking for it again stopped the checkpoint for nothing,
         // or refused a second Describe during a render for want of memory it did not need.
-        if (!stillLoaded(ctx, loadKey(source, projector, first))) freeMemoryFor(ctx, PromptSources.needFree(source, projector))
+        val ctxTokens = if (picture) PromptSources.CTX else PromptSources.ctxFor(ask)
+        if (!stillLoaded(ctx, loadKey(source, projector, first, ctxTokens))) freeMemoryFor(ctx, PromptSources.needFree(source, projector, ctxTokens, PromptSources.splits(source, devices)))
         var route = first
         var npuError: String? = null
         // ⚠ Only a model that IS there: a missing or cut-short file fails on every route, and the phone would then
@@ -397,9 +447,9 @@ object VisionDescriber : DescribeModel {
         val pinned = devicesOverride != null
         while (true) {
             try {
-                val key = loadKey(source, projector, route)
+                val key = loadKey(source, projector, route, ctxTokens)
                 loaded?.let { if (it.second != key) loaded = null }
-                val answer = runOn(ctx, n, source, projector, route, ask, rgbFile, w, h, onPart)
+                val answer = runOn(ctx, n, source, projector, route, ctxTokens, ask, rgbFile, w, h, onPart)
                 loaded = processes(ctx).firstOrNull()?.let { it to key }
                 // ⭐ Remembered only once it has LOADED (and read the picture) there, for this model only.
                 val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
@@ -419,6 +469,7 @@ object VisionDescriber : DescribeModel {
                     if (remembersBigFailure(msg, big, route == first, fileOk, pinned)) {
                         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
                             .putString(PromptSources.prefKey(KEY_DEVICES, source), "none").apply()
+                        throw DidNotLoad(source.kind, msg, e)
                     }
                     throw e
                 }
@@ -436,9 +487,10 @@ object VisionDescriber : DescribeModel {
     @Volatile
     private var loaded: Pair<Int, String>? = null
 
-    /** What makes [VlmService] load again when it changes: the files, the sessions, where the encoder runs. */
-    private fun loadKey(s: PromptSources.Source, projector: Boolean, r: Route): String =
-        listOf(modelOverride ?: s.model.path, if (projector) s.mmproj?.path else null, r.devices, r.visionNpu, imageTokens(r.visionNpu)).joinToString("|")
+    /** What makes [VlmService] load again when it changes: the files, the sessions, where the encoder runs, the context's size. */
+    private fun loadKey(s: PromptSources.Source, projector: Boolean, r: Route, ctxTokens: Int): String =
+        listOf(modelOverride ?: s.model.path, if (projector) s.mmproj?.path else null, r.devices, r.visionNpu, imageTokens(r.visionNpu), ctxTokens)
+            .joinToString("|")
 
     private fun stillLoaded(ctx: Context, key: String): Boolean = loaded?.let { (pid, k) -> k == key && pid in processes(ctx) } == true
 
@@ -452,6 +504,9 @@ object VisionDescriber : DescribeModel {
     internal fun remembersBigFailure(error: String, big: Boolean, firstRoute: Boolean, fileOk: Boolean, pinned: Boolean): Boolean =
         big && fileOk && !pinned &&
             (error.startsWith(LOAD_FAILED) || (firstRoute && (error == PROCESS_ENDED || error.startsWith(CONTEXT_FAILED))))
+
+    /** ⭐ A big model that did not load here, and is passed over from now on: the view model says so and offers the download. */
+    internal class DidNotLoad(val kind: PromptSources.Kind, message: String, cause: Throwable) : IOException(message, cause)
 
     /** The engine's words for a model it could not open (`engines/vlm/nmvlm.cpp`). */
     private const val LOAD_FAILED = "could not load the model"
@@ -482,8 +537,8 @@ object VisionDescriber : DescribeModel {
         }
         // ⚠ AUTO_CREATE: after a failed load the service instance is gone (each call unbinds) but the PROCESS is not.
         if (runCatching { ctx.bindService(Intent(ctx, VlmService::class.java), conn, Context.BIND_AUTO_CREATE) }.getOrDefault(false)) {
-            gone.await(5, TimeUnit.SECONDS)
-            runCatching { ctx.unbindService(conn) }
+            // ⚠ The wait throws when the local API is switched off under it.
+            try { gone.await(5, TimeUnit.SECONDS) } finally { runCatching { ctx.unbindService(conn) } }
         }
     }
 
@@ -495,7 +550,7 @@ object VisionDescriber : DescribeModel {
     private var sentDevices: String? = null
 
     private fun runOn(
-        ctx: Context, n: Int, source: PromptSources.Source, projector: Boolean, route: Route, ask: VisionPrompts.Ask,
+        ctx: Context, n: Int, source: PromptSources.Source, projector: Boolean, route: Route, ctxTokens: Int, ask: VisionPrompts.Ask,
         rgbFile: File?, w: Int, h: Int, onPart: (String) -> Unit,
     ): String {
         val devices = route.devices
@@ -508,9 +563,9 @@ object VisionDescriber : DescribeModel {
             putString(VlmService.K_MODEL, modelOverride ?: source.model.path)
             // ⭐ Empty: the model loads alone (engine 4), a text-only source or Enhance on an image model's encoder.
             putString(VlmService.K_MMPROJ, if (projector) source.mmproj?.path.orEmpty() else "")
-            putInt(VlmService.K_CTX, 4096)
+            putInt(VlmService.K_CTX, ctxTokens)
             putInt(VlmService.K_THREADS, 6)
-            putInt(VlmService.K_NPU_LAYERS, if (devices == "none") 0 else 99)
+            putInt(VlmService.K_NPU_LAYERS, PromptSources.npuLayers(source, devices))
             putBoolean(VlmService.K_VISION_NPU, route.visionNpu)
             putInt(VlmService.K_IMAGE_TOKENS, imageTokens(route.visionNpu))
             putString(VlmService.K_RGB, rgbFile?.path.orEmpty())
@@ -553,7 +608,7 @@ object VisionDescriber : DescribeModel {
         val song = com.abrah.nightmare.music.MusicNode.generating
         when (unloadFor(mi.availMem, BackendProcess.launchedKey != null, rendering, needBytes, song)) {
             Unload.NO -> Unit
-            Unload.REFUSE -> throw IOException(if (song) ctx.getString(com.abrah.nightmare.R.string.vlm_song_running) else RENDERING)
+            Unload.REFUSE -> throw Busy(if (song) ctx.getString(com.abrah.nightmare.R.string.vlm_song_running) else RENDERING)
             Unload.STOP -> {
                 Log.i(TAG, "free ${mi.availMem shr 20} MB: unloading the checkpoint first")
                 BackendProcess.stop()
@@ -668,6 +723,10 @@ object VisionDescriber : DescribeModel {
                     throw IOException("the vision model did not answer in 10 minutes")
                 }
             }
+        } catch (e: InterruptedException) {
+            // ⚠ The local API switched off under its question: nobody waits for the answer any more.
+            engine.get()?.let { runCatching { it.send(Message.obtain(null, VlmService.MSG_STOP)) } }
+            throw e
         } finally {
             runCatching { ctx.unbindService(conn) }
             thread.quitSafely()

@@ -293,11 +293,11 @@ data class ContextKey(
      */
     val plainStart: Boolean = false,
     /**
-     * ⭐ How many characters an Anima render reads, a picture each ([SnapRef.characters]): the engine takes the adapter and its
-     * mode at launch, so only a render with a reference has them, and every other Anima launch is exactly what it was.
+     * ⭐ How many characters an Anima or MOSS render reads, a picture each ([SnapRef.characters]): the engine takes the adapter and its
+     * mode at launch, so only a render with a reference has them, and every other launch is exactly what it was.
      */
     val snapRef: Int = 0,
-    /** ⭐ …how much they count ([SnapRef.strengthOf]), null as trained, and whether one is read for its art style alone: both the engine's at launch. */
+    /** ⭐ …how much they count ([SnapRef.strengthOf]), null as trained (never on MOSS), and whether one is read for its art style alone: both the engine's at launch. */
     val snapRefStrength: String? = null,
     val snapRefStyle: Boolean = false,
     /**
@@ -315,12 +315,21 @@ data class ContextKey(
      * launch, so a render past the measured size gets a launch of its own with the backend's tiles, and every other keeps its key. The restart costs about 1.5 s.
      */
     val vaePieces: Boolean = false,
+    /** ⭐ This render is steered by a depth picture ([AnimaControl]): the engine takes the weights for it at launch. */
+    val control: Boolean = false,
 ) {
+    /**
+     * ⭐ The clip this launch is for: a Wan clip streams when little memory is free AT LAUNCH ([DitMemoryPlan.footprint]).
+     * ⚠ In the body on purpose, so it is no part of the key: free memory falls once the model is loaded, and a key that followed it
+     * would relaunch the backend for the second clip. A copy() loses it, and that launch holds the clip whole, as before.
+     */
+    var clip: DitMemoryPlan.Clip? = null
+
     override fun toString() = "$type/$model/${width}x$height" + (memoryBudget?.let { " (budget $it GiB)" } ?: "") +
         (if (npu) " (NPU)" else "") + (flowShift?.let { " (shift $it)" } ?: "") + (if (plainStart) " (image to image)" else "") +
         (when (snapRef) { 0 -> ""; 1 -> if (snapRefStyle) " (SnapRef, style)" else " (SnapRef)"; else -> " (SnapRef, $snapRef characters)" }) +
         (snapRefStrength?.let { " (reference strength $it)" } ?: "") +
-        (if (ownEngine) " (own engine)" else "") +
+        (if (ownEngine) " (own engine)" else "") + (if (control) " (ControlNet)" else "") +
         (if (vaePieces) " (VAE in pieces)" else "") +
         (if (parts != null) " (another ${com.abrah.nightmare.api.comfy.ComfyParts.parse(parts).keys.joinToString()})" else "")
 }
@@ -364,7 +373,7 @@ data class Widget(
      */
     val locked: String? = null,
     /**
-     * One line saying what this knob is FOR, shown under the field.
+     * What this knob is FOR, behind the (i) beside its name (the user, 2026-12-28); a line to be seen at once is [noteRes].
      *
      * ⚠ Needed because two nodes can carry a knob of the same name doing
      * different jobs -- `sample` and `vae_encode` both have a `seed`, and only
@@ -372,6 +381,8 @@ data class Widget(
      * expected to infer that from the name.
      */
     val hint: String? = null,
+    /** ⭐ The one short line that stays visible under the control (a time, a limit), where [hintRes] is behind the (i). */
+    @androidx.annotation.StringRes val noteRes: Int? = null,
     /**
      * The values this knob may take, when they are a short fixed set.
      *
@@ -691,6 +702,9 @@ fun nodeNameOf(node: Node, types: Map<String, NodeType> = NODE_TYPES): NodeName 
         // ([SdSampler.jobFor]). The family is the half a person can also read
         // off the checkpoint field, so it is the half that gives way.
         NodeName(sampler.jobFor(node), sampler.family.label)
+    } else if (type != null && node.type in VIDEO_SAMPLER_TYPES && isAutoNodeId(node.id, types)) {
+        // ⭐ The video, H3 and Music nodes the same: "Text to video", not "video" (2026-12-29). Their titles carry no family.
+        NodeName(title, null)
     } else {
         NodeName(node.id, title.takeIf { it != node.id })
     }
@@ -834,6 +848,25 @@ fun seedRoll(type: String, written: String?, default: String?, pinned: String?, 
     if (text.toBigIntegerOrNull()?.signum() != 0) return null
     return pinned?.toIntOrNull()?.takeIf { it > 0 } ?: (rng.nextInt(Int.MAX_VALUE - 1) + 1)
 }
+
+/** ⭐ A Run gives [n], a node of [type], a new variation seed: it takes one, its strength is above 0 and the seed is 0 (or no number). */
+fun rollsVariationSeed(type: NodeType?, n: Node): Boolean =
+    type?.widgets?.any { it.name == SdSampler.SUBSEED } == true &&
+        (n.params[SdSampler.SUBSEED_STRENGTH]?.toDoubleOrNull() ?: 0.0) > 0.0 && seedOf(n.params[SdSampler.SUBSEED]) == 0
+
+/** ⭐ The mark a run leaves beside where sampler [id] ran ([com.abrah.nightmare.canvas.Result.ranOn]): the variation seed it rolled. */
+fun variationMark(id: String): String = "$id#subseed"
+
+/** ⚠ Pure: sampler [id]'s [params] as its records name them: a random variation seed is the one that was used ([variationMark]). */
+fun withRolledVariation(params: Map<String, String>, ranOn: Map<String, String>, id: String): Map<String, String> {
+    val used = ranOn[variationMark(id)] ?: return params
+    return if (seedOf(params[SdSampler.SUBSEED]) == 0) params + (SdSampler.SUBSEED to used) else params
+}
+
+/** ⭐ The variation seed a run rolled, in its node's line (`HarnessOps.runRolled`): `"seed 1  variation seed 2  …"`. */
+fun rolledVariationIn(detail: String): String? = ROLLED_VARIATION.find(detail)?.groupValues?.get(1)
+
+private val ROLLED_VARIATION = Regex("""(?:^|\s)variation seed (\d+)""")
 
 /**
  * Builds a [Node.inputs] map from the compact wire spelling.

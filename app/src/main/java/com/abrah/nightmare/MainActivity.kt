@@ -37,7 +37,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
@@ -130,6 +129,7 @@ class MainActivity : LanguageActivity() {
     override fun onStart() {
         super.onStart()
         BackendIdle.visible()
+        runCatching { harnessViewModel().backOnScreen() }
     }
 
     /**
@@ -149,6 +149,8 @@ class MainActivity : LanguageActivity() {
         // ⭐ The autosave, flushed here: the view model outlives the activity ([AppViewModels]), so its onCleared no
         // longer runs when the app is closed.
         if (!isChangingConfigurations) runCatching { harnessViewModel().flushAutosave() }
+        // ⭐ The pictures and the small models, a minute later ([HarnessViewModel.leftScreen]).
+        runCatching { harnessViewModel().leftScreen(turning = isChangingConfigurations) }
     }
 
     /** ⚠ The process-wide view model ([AppViewModels]), the one the screen draws. */
@@ -783,8 +785,11 @@ fun HarnessScreen(
                         runCards = vm.runOnSpec.let { spec ->
                             com.abrah.nightmare.canvas.RunCards(
                                 vm.deviceCaps, spec, route = spec?.let { com.abrah.nightmare.ui.routeOf(it, vm.deviceCaps) }.orEmpty(),
-                                onDevice = { vm.setDeviceInfoVisible(true) }, onRunOn = vm::setRunOn,
+                                onDevice = { vm.setDeviceInfoVisible(true) }, onRunOn = vm::setRunOn, onDecoder = vm::setDecoder,
                                 canChoose = !vm.working,
+                                modes = com.abrah.nightmare.ui.stepModes(vm.runModes), modesOf = spec?.let { com.abrah.nightmare.MossModes.nameOf(it) }.orEmpty(),
+                                onMode = { vm.setRunMode(it.id) },
+                                onDownloadMode = { m -> com.abrah.nightmare.ModelCatalog.byId(m.id)?.let(vm::installModel) },
                             )
                         },
                         onSettings = { vm.setCanvasVisible(false) },
@@ -885,10 +890,13 @@ fun HarnessScreen(
                         // picker is for choosing between what the phone can actually run.
                         installedModels = vm.modelRows
                             .filter { it.installed }
-                            .map {
-                                com.abrah.nightmare.canvas.CheckpointChoice(
-                                    it.spec.id, it.spec.label, it.spec.family,
-                                )
+                            .let { here ->
+                                com.abrah.nightmare.MossModes.oneCard(here).map { r ->
+                                    com.abrah.nightmare.canvas.CheckpointChoice(
+                                        r.spec.id, r.name ?: r.spec.label, r.spec.family,
+                                        modes = com.abrah.nightmare.MossModes.all(r.spec).map { it.id }.filter { id -> id != r.spec.id && here.any { it.spec.id == id } }.toSet(),
+                                    )
+                                }
                             },
                         onSetModel = vm::setNodeModel,
                         plannedLoads = vm.plannedLoads,
@@ -933,7 +941,7 @@ fun HarnessScreen(
  * lands; Hide lets the download continue with the popup closed.
  */
 @Composable
-private fun MissingModelDialog(m: HarnessViewModel.MissingModel, vm: HarnessViewModel) {
+internal fun MissingModelDialog(m: HarnessViewModel.MissingModel, vm: HarnessViewModel) {
     val displayLabel = if (m is HarnessViewModel.MissingModel.Describe) vm.describeLabel(m.model) else m.label
     val bytes = vm.missingBytes(m)
     // ⭐ As the model's own card counts it ([com.abrah.nightmare.ui.gb2]).
@@ -945,6 +953,8 @@ private fun MissingModelDialog(m: HarnessViewModel.MissingModel, vm: HarnessView
     val repair = remember(m, done) { vm.repairOf(m) }
     // ⭐ Asked by switching a knob on ([HarnessViewModel.offerSwitchedOn]): named, and nothing to Run after.
     val knob = vm.missingForKnob
+    // ⭐ Enhance's other models, before anything is downloading ([HarnessViewModel.MissingModel.Describe.instead]).
+    val instead = (m as? HarnessViewModel.MissingModel.Describe)?.instead.orEmpty().takeIf { progress == null && !done }.orEmpty()
     androidx.compose.material3.AlertDialog(
         onDismissRequest = { vm.dismissMissingModel() },
         title = {
@@ -956,13 +966,14 @@ private fun MissingModelDialog(m: HarnessViewModel.MissingModel, vm: HarnessView
                     m is HarnessViewModel.MissingModel.Translate ->
                         androidx.compose.ui.res.stringResource(R.string.translate_needs_title)
                     m is HarnessViewModel.MissingModel.Describe ->
-                        androidx.compose.ui.res.stringResource(R.string.describe_needs_title)
+                        androidx.compose.ui.res.stringResource(if (m.forEnhance) R.string.enhance_needs_title else R.string.describe_needs_title)
                     else -> stringResource(R.string.model_needed_title)
                 }
             )
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                (m as? HarnessViewModel.MissingModel.Describe)?.failed?.takeIf { !done }?.let { Text(it) }
                 Text(
                     when {
                         done && (knob != null || m is HarnessViewModel.MissingModel.Translate || m is HarnessViewModel.MissingModel.Describe) -> stringResource(R.string.model_downloaded)
@@ -977,7 +988,7 @@ private fun MissingModelDialog(m: HarnessViewModel.MissingModel, vm: HarnessView
                                 vm.translateRows[m.source]?.label ?: displayLabel, size,
                             )
                         m is HarnessViewModel.MissingModel.Describe ->
-                            androidx.compose.ui.res.stringResource(R.string.describe_needs_body, vm.describeLabel(m.model), size)
+                            androidx.compose.ui.res.stringResource(if (m.forEnhance) R.string.enhance_needs_body else R.string.describe_needs_body, vm.describeLabel(m.model), size)
                         repair.isNotEmpty() -> androidx.compose.ui.res.stringResource(
                             R.string.repair_body, displayLabel, repair.joinToString(), size,
                         )
@@ -988,8 +999,8 @@ private fun MissingModelDialog(m: HarnessViewModel.MissingModel, vm: HarnessView
                     }
                 )
                 if (progress != null) {
-                    androidx.compose.material3.LinearProgressIndicator(
-                        progress = { progress.fraction },
+                    com.abrah.nightmare.ui.StudioLinearProgress(
+                        { progress.fraction },
                         modifier = Modifier.fillMaxWidth(),
                     )
                     val (done1, total1) = com.abrah.nightmare.ui.progressSizes(progress.done, progress.total, inGb)
@@ -1016,6 +1027,19 @@ private fun MissingModelDialog(m: HarnessViewModel.MissingModel, vm: HarnessView
                 progress != null -> com.abrah.nightmare.ui.StudioButton(onClick = { vm.dismissMissingModel() }) {
                     Text(stringResource(R.string.model_hide))
                 }
+                instead.isNotEmpty() -> com.abrah.nightmare.ui.DialogButtonStack {
+                    com.abrah.nightmare.ui.StudioButton(onClick = { vm.downloadMissingModel() }, modifier = Modifier.fillMaxWidth()) {
+                        Text(stringResource(R.string.download))
+                    }
+                    instead.forEach { c ->
+                        com.abrah.nightmare.ui.StudioOutlinedButton(onClick = { vm.usePromptModel(c) }, modifier = Modifier.fillMaxWidth()) {
+                            Text(stringResource(R.string.prompt_model_use, c.label), textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                        }
+                    }
+                    com.abrah.nightmare.ui.StudioOutlinedButton(onClick = { vm.dismissMissingModel() }, modifier = Modifier.fillMaxWidth()) {
+                        Text(stringResource(R.string.model_not_now))
+                    }
+                }
                 else -> com.abrah.nightmare.ui.StudioButton(onClick = { vm.downloadMissingModel() }) {
                     Text(androidx.compose.ui.res.stringResource(if (repair.isNotEmpty()) R.string.repair else R.string.download))
                 }
@@ -1026,7 +1050,7 @@ private fun MissingModelDialog(m: HarnessViewModel.MissingModel, vm: HarnessView
                 com.abrah.nightmare.ui.StudioOutlinedButton(onClick = { vm.cancelModelInstall(); vm.dismissMissingModel() }) {
                     Text(stringResource(R.string.model_cancel_download))
                 }
-            } else if (!done) {
+            } else if (!done && instead.isEmpty()) {
                 com.abrah.nightmare.ui.StudioOutlinedButton(onClick = { vm.dismissMissingModel() }) {
                     Text(stringResource(R.string.model_not_now))
                 }
@@ -1122,8 +1146,8 @@ private fun SampleProgress(progress: Pair<Int, Int>) {
             style = MeasureTextStyle,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        LinearProgressIndicator(
-            progress = { if (total > 0) step.toFloat() / total else 0f },
+        com.abrah.nightmare.ui.StudioLinearProgress(
+            { if (total > 0) step.toFloat() / total else 0f },
             modifier = Modifier.fillMaxWidth(),
         )
     }
@@ -1271,7 +1295,6 @@ private fun Op(label: String, busy: Boolean, modifier: Modifier, onClick: () -> 
         onClick = onClick,
         enabled = !busy,
         modifier = modifier,
-        shape = RoundedCornerShape(12.dp),
         contentPadding = PaddingValues(horizontal = 4.dp, vertical = 12.dp),
     ) { Text(label, fontSize = 13.sp) }
 }
@@ -1287,7 +1310,6 @@ private fun Stub(
         onClick = { onNotWired(op, step) },
         enabled = !busy,
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
         colors = ButtonDefaults.outlinedButtonColors(
             contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
         ),

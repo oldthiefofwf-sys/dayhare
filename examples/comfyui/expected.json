@@ -27,6 +27,7 @@
   "31_wan22_image_to_video": {"what": "Wan 2.2 5B 图生视频：上传的图是第一帧", "expect": "ok", "inputs": ["house.png"], "video": [640, 640, 49]},
   "32_minimax_h3_video_with_sound": {"what": "MiniMax H3：带声音的视频", "expect": "ok", "video": [384, 672, 56]},
   "33_ace_step_song": {"what": "ACE-Step 1.5：一首 30 秒的歌", "expect": "ok", "audio": 30},
+  "34_ace_music_flash_song": {"what": "ACE-Music V1 Flash：一首 30 秒的歌，要骁龙 8 Elite 或更新的芯片", "expect": "ok", "audio": 30},
   "90_refused_custom_node": {"what": "第三方节点：应当被拒绝，并说清是哪个节点、换成什么", "expect": "refused", "says": ["FaceDetailer #8"]},
   "91_refused_unknown_model": {"what": "手机上没有的模型：应当被拒绝，并列出手机上有的", "expect": "refused", "says": ["ckpt_name", "v1-5-pruned-emaonly.safetensors"]},
   "92_refused_web_format": {"what": "ComfyUI 网页里普通保存的格式：应当被拒绝，并让人改用 Export (API)", "expect": "refused", "says": ["Export (API)"]},

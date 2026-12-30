@@ -39,7 +39,7 @@ internal object ComfyParts {
     )
     private val SD_VAE = listOf("vae_decoder.bin", "vae_decoder.mnn", "vae_encoder.bin", "vae_encoder.mnn", "vae.bin")
 
-    /** ⭐ [kind] of [spec], file by file, or null when it has none of its own (Iris renders pixels) or its files are not there. */
+    /** ⭐ [kind] of [spec], file by file, or null when it has none of its own or its files are not there. */
     fun of(ctx: Context, spec: ModelSpec, kind: PartKind): ComfyPart? {
         val dir = spec.dir(ctx)
         fun find(name: String): File? = spec.partFile(dir, name)

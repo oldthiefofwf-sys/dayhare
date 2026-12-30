@@ -17,12 +17,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -48,17 +45,14 @@ import com.abrah.nightmare.ui.SwipeTabs
  * palette, and docs/CLAUDE.md decided the palette is a sheet when the canvas was
  * still a plan.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun NodePalette(
     types: Map<String, NodeType>,
     onPick: (NodeType) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-    ) {
+    // ⚠ The app's own sheet, not Material's: that one is a dialog too, where `navigationBarsPadding()` may read 0.
+    com.abrah.nightmare.ui.PullDownSheet(onDismiss = onDismiss, listToBar = true) {
         // ⚠ Three quarters of the screen, whatever the tab — never the page's own height.
         val screen = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp
         NodePaletteContent(types, onPick, height = (screen * 0.75f).dp)
@@ -66,7 +60,7 @@ fun NodePalette(
 }
 
 /**
- * ⭐ The sheet's content, separate so a golden can draw it (a `ModalBottomSheet`
+ * ⭐ The sheet's content, separate so a golden can draw it (a sheet
  * is a window of its own and a screenshot test cannot reach it).
  *
  * ⚠⚠ A FIXED height — [SwipeTabs] with `fillHeight`. Sized by its page, the sheet
@@ -105,7 +99,7 @@ fun NodePaletteContent(
                 Modifier
                     .fillMaxSize()
                     .verticalScroll(rememberScrollState())
-                    .padding(top = 10.dp, bottom = 20.dp),
+                    .padding(top = 10.dp, bottom = maxOf(20.dp, com.abrah.nightmare.ui.LocalSheetTail.current)),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 for (card in tabs[page].second) PaletteCard(card, onPick, Modifier.fillMaxWidth())
@@ -195,13 +189,18 @@ private fun tabTitle(tab: String): String = when (tab) {
 }
 
 @Composable
-private fun paletteName(type: NodeType): String {
-    val id = when (type.paletteName) {
+private fun paletteName(type: NodeType): String =
+    paletteNameRes(type)?.let { stringResource(it) } ?: type.paletteName.replaceFirstChar { it.uppercase() }
+
+/** ⚠ A built-in node missing here is English in every language (Remove background, 2026-12-26). */
+internal fun paletteNameRes(type: NodeType): Int? =
+    when (type.paletteName) {
         "Image" -> R.string.palette_node_image
         "Inpaint" -> R.string.palette_node_inpaint
         "Video" -> R.string.palette_node_video
         "Segment model" -> R.string.palette_node_segment_model
         "Face edit" -> R.string.palette_node_face_edit
+        com.abrah.nightmare.segment.CutoutNode.paletteName -> R.string.flow_remove_bg_name
         "Animate portrait" -> R.string.palette_node_animate
         "prompt" -> R.string.palette_node_prompt
         "output" -> R.string.palette_node_output
@@ -217,23 +216,21 @@ private fun paletteName(type: NodeType): String {
         "first_frame" -> R.string.palette_node_first_frame
         else -> null
     }
-    return id?.let { stringResource(it) }
-        ?: type.paletteName.replaceFirstChar { it.uppercase() }
-}
 
 @Composable
-private fun paletteAbout(type: NodeType): String {
-    val id = when (type.about) {
+private fun paletteAbout(type: NodeType): String = paletteAboutRes(type)?.let { stringResource(it) } ?: type.about
+
+internal fun paletteAboutRes(type: NodeType): Int? =
+    when (type.about) {
         "paint an area of a photo and re-imagine only that" -> R.string.palette_about_inpaint
         "a prompt, or a prompt and a photo, into a picture" -> R.string.palette_about_image
         "a prompt, or a prompt and a photo, into a 2 second clip" -> R.string.palette_about_video
         "wire into Inpaint, then tap objects in its mask editor to select them" -> R.string.palette_about_segment_model
         com.abrah.nightmare.portrait.FaceEditNode.about -> R.string.palette_about_face_edit
         com.abrah.nightmare.portrait.AnimatePortraitNode.about -> R.string.palette_about_animate
+        com.abrah.nightmare.segment.CutoutNode.about -> R.string.palette_about_cutout
         else -> null
     }
-    return id?.let { stringResource(it) } ?: type.about
-}
 
 // ⚠ For the wrapping chip row below — the same opt-in `RunLog`'s seed chips use.
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)

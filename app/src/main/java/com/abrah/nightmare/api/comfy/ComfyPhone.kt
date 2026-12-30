@@ -1,8 +1,11 @@
 package com.abrah.nightmare.api.comfy
 
+import com.abrah.nightmare.Family
 import com.abrah.nightmare.LoraLibrary
+import com.abrah.nightmare.ModelFeatures
 import com.abrah.nightmare.ModelSpec
 import com.abrah.nightmare.Res
+import com.abrah.nightmare.SwapInputs
 import java.io.File
 
 /**
@@ -18,18 +21,22 @@ interface ComfyPhone {
     fun songModels(): List<ComfySong> = emptyList()
     /** What the music models read as their text encoders and VAE: one set for all of them. */
     fun songParts(kind: PartKind): ComfyPart? = null
-    /** The sizes [spec] renders, when it is no free grid: SD 1.5's 512 and its installed patches, Iris's list. */
+    /** The sizes [spec] renders, when it is no free grid: SD 1.5's 512 and its installed patches. */
     fun sizes(spec: ModelSpec): List<Res>
     /** The installed LoRA files, and the model family one was trained for. */
     fun loras(): List<String>
     fun loraBase(name: String): LoraLibrary.Base
     fun upscalers(): List<ComfyUpscaler>
-    /** The background removers installed ([ModelSpec.matte]): never among [models], they make no picture of their own. */
-    fun removers(): List<ModelSpec> = emptyList()
-    /** ⭐ Whether [spec] can draw the character of a reference picture (Anima with SnapRef): null when it cannot here, false while its file is not installed. */
+    /** The background removers installed, the quick one first: never among [models], they make no picture of their own. */
+    fun removers(): List<ComfyRemover> = emptyList()
+    /** ⭐ Whether [spec] can draw the character of a reference picture (Anima and MOSS-Image with SnapRef): null when it cannot here, false while its file is not installed. */
     fun character(spec: ModelSpec): Boolean? = null
     /** The ControlNet kinds installed for [spec]'s family: canny, depth, openpose. */
     fun controls(spec: ModelSpec): List<String>
+    /** The ControlNet kinds [spec] can be steered by here, installed or not; none for a model that takes no ControlNet. */
+    fun steers(spec: ModelSpec): List<String> =
+        if ((spec.family == Family.SD15_SWAP || spec.family == Family.SDXL_SWAP) && ModelFeatures.CONTROLNET in spec.featureSet) SwapInputs.TYPES - SwapInputs.NONE
+        else emptyList()
     /** Every text encoder and VAE on the phone, each once: the installed models' own first, then loose files. */
     fun parts(kind: PartKind): List<ComfyPart>
     /** Whether two files hold the same bytes: models often keep a copy each of one encoder. */
@@ -49,7 +56,7 @@ interface ComfyPhone {
     /** [p] through [upscaler], as big as it makes it. */
     fun upscale(p: Pix, upscaler: ComfyUpscaler, on: RenderEvents): Pix
     /** ⭐ What of [p] is its subject, 1, and what is background, 0, at [p]'s own size: [remover]'s matte. */
-    fun subject(p: Pix, remover: ModelSpec, on: RenderEvents): Mat = throw UnsupportedOperationException("no background remover")
+    fun subject(p: Pix, remover: ComfyRemover, on: RenderEvents): Mat = throw UnsupportedOperationException("no background remover")
     /** ⭐ A clip, and a song: files that stay for a while. ⚠ Blocking, minutes long, as [render]. */
     fun clip(job: ClipJob, on: RenderEvents): ClipFile = throw UnsupportedOperationException("no video model")
     fun song(job: SongJob, on: RenderEvents): ClipFile = throw UnsupportedOperationException("no music model")
@@ -102,8 +109,13 @@ data class ComfyPart(
 
 data class LoraUse(val file: String, val strength: Double)
 
+/** ⭐ What tells a picture's subject from its background: BiRefNet on the CPU ([spec] null), or a model that does it ([ModelSpec.matte]). */
+class ComfyRemover(val id: String, val label: String, val spec: ModelSpec?) {
+    companion object { val QUICK = ComfyRemover(com.abrah.nightmare.segment.Cutout.ID, com.abrah.nightmare.segment.Cutout.LABEL, null) }
+}
+
 /** [ready]: [picture] is known to be a finished edge map, taken as it is. Depth maps and skeletons are told from photos by the app itself. */
-data class ControlJob(val type: String, val strength: Double, val picture: Pix, val ready: Boolean)
+data class ControlJob(val type: String, val strength: Double, val picture: Pix, val ready: Boolean, /** The share of the steps it ends after; null = the model's own. */ val end: Double? = null)
 
 /** ⭐ One render, every setting decided: what one KSampler comes to, for one picture. */
 class RenderJob(

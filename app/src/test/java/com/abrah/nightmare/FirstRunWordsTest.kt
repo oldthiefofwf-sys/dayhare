@@ -40,6 +40,8 @@ class FirstRunWordsTest {
 
     @Test
     fun runDuringItsOwnModelsDownloadShowsThePopupAgain() {
+        // ⚠ The model is the process's: one an earlier test picked, and this host cannot run, is refused with no popup.
+        SelectedModel.set(app, V1_MODEL)
         val vm = HarnessViewModel(app)
         try {
             vm.openWorkflow(defaultWorkflow())
@@ -48,6 +50,7 @@ class FirstRunWordsTest {
                 shadowOf(android.os.Looper.getMainLooper()).idle()
                 if (vm.missingModel == null) Thread.sleep(5)
             }
+            assertNotNull("the popup: error=${vm.runError} busy=${vm.busy} lock=${RunLock.heldBy} ${DeviceProbe.caps()}", vm.missingModel)
             val asked = vm.missingModel!!
             vm.installing = asked.installId
             vm.dismissMissingModel() // Hide
@@ -60,7 +63,7 @@ class FirstRunWordsTest {
             vm.installing = "\u0000move" // HarnessViewModel.MOVE_ID
             assertNotNull(vm.runCanvas())
             assertEquals(null, vm.missingModel)
-            assertTrue(vm.runError.orEmpty(), "moving" in vm.runError.orEmpty())
+            assertEquals(app.getString(R.string.run_models_moving), vm.runError)
         } finally { vm.viewModelScope.cancel(); vm.installing = null }
     }
 

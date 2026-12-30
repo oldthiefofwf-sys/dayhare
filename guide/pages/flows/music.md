@@ -13,7 +13,7 @@ description: "Make a song from a description and your own lyrics on the phone wi
 
 1. **Flows → Music.** The first Run asks to download ACE-Step 1.5 (about 4.4 GB, once).
 2. Tap the **prompt** node and describe the music: style, instruments, voice, mood and tempo
-   (`synth-pop, bright female vocal, four-on-the-floor drums, warm pads`). The negative box is not used.
+   (`synth-pop, bright female vocal, four-on-the-floor drums, warm pads`). There is no negative box: Music does not read one.
 3. Tap the **Music** node and write the **Lyrics**, one line each. Section tags such as `[Verse]` and
    `[Chorus]` help. Leave it empty for an instrumental.
 4. **Run.** The song lands on the output node and in Results as a clip: a waveform cover with the song
@@ -47,6 +47,11 @@ on an S25 Ultra.
 Download it in **Models → Music → ACE-Music V1 Flash** (4.9 GB). Using it means accepting the
 [ACE Music v1 Flash Community License](https://huggingface.co/audio-cpp/ACE-Music-V1-Flash-GGUF/blob/b31947a2f4ed738e25ec3f6afc50578bbbfb1cf8/LICENSE)
 and its Acceptable Use Policy (no imitating a real artist's voice without consent, among others).
+
+As ComfyUI nodes: **Flows → Music: ACE-Music V1 Flash**. Load Checkpoint, *ACE Music Flash Generate Music* (the style in `caption`, the
+words in `lyrics`), KSampler at 15 steps with `ab3`, VAE Decode Audio, Save Audio. Turn **use_abc** on, or wire
+*ACE Music Flash Generate ABC* in, and the engine writes a score before it sings. The score stays inside the engine: there is no text of it to
+read, and one of your own cannot be given.
 
 ## Your own music models
 

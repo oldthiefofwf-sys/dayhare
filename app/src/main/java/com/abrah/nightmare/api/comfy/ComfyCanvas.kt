@@ -5,7 +5,6 @@ import com.abrah.nightmare.ContextKey
 import com.abrah.nightmare.Graph
 import com.abrah.nightmare.ImageStore
 import com.abrah.nightmare.LoadImageNode
-import com.abrah.nightmare.LoraSpec
 import com.abrah.nightmare.NeedsDownload
 import com.abrah.nightmare.Node
 import com.abrah.nightmare.NodeCtx
@@ -149,8 +148,6 @@ object ComfyCanvas {
         }
         val spec = ComfyNames.anyModel(phone, model)?.value
         val mine = runCatching { if (spec != null) phone.partsOf(spec, kind) else if (ComfyNames.song(phone, model) != null) phone.songParts(kind) else null }.getOrNull()
-        // ⭐ Iris renders pixels and has no VAE: ComfyUI's own name for that in the list.
-        if (kind == PartKind.VAE && spec?.family == com.abrah.nightmare.Family.IRIS) return ComfyNodes.PIXEL_SPACE
         return own(phone, if (at == null) mine else mine?.files?.getOrNull(at)?.let { mine.copy(name = it.slot, files = listOf(it)) })
     }
 
@@ -368,7 +365,11 @@ object ComfyCanvas {
         } catch (e: Refused) {
             val why = LinkedHashMap<String, String>()
             for (p in e.problems) (p.node?.takeIf { it in nodes } ?: last).let { id -> why[id] = listOfNotNull(why[id], said(ctx, p)).joinToString("\n") }
-            throw OthersFailed(why.ifEmpty { mapOf(last to e.message.orEmpty()) }, NeedsDownload.SNAPREF.takeIf { e.problems.any { p -> p.type == ComfySample.NEEDS_SNAPREF } })
+            throw OthersFailed(why.ifEmpty { mapOf(last to e.message.orEmpty()) }, e.problems.firstNotNullOfOrNull { p ->
+                when (p.type) { ComfySample.NEEDS_SNAPREF, ComfySample.NEEDS_CONTROL -> p.extra["download"] as? String
+                    // ⭐ No remover at all on the phone: the quick one is offered.
+                    else -> NeedsDownload.CUTOUT.takeIf { p.input == "bg_removal_name" && phone.removers().isEmpty() } }
+            })
         }
         for (n in plan.notes) if (n.node in nodes) ctx.others.say(n.node, n.text)
 
@@ -423,6 +424,7 @@ object ComfyCanvas {
             is SongModelV -> v.song.label
             is CondV -> v.text.lineSequence().firstOrNull().orEmpty().let { if (it.length > 24) it.take(24).trimEnd() + "…" else it }
             is String -> v.take(24)
+            is ScoreV -> "ABC"
             is Number, is Boolean -> v.toString()
             else -> typeOf(v)
         }
@@ -447,6 +449,7 @@ object ComfyCanvas {
     private fun known(name: Any?): String? = (name as? String)?.let { n ->
         com.abrah.nightmare.ModelCatalog.byId(n)?.label ?: com.abrah.nightmare.UpscalerCatalog.byId(n)?.label
             ?: com.abrah.nightmare.music.MusicModel.LABEL.takeIf { n == com.abrah.nightmare.music.MusicModel.ID }
+            ?: com.abrah.nightmare.music.MusicModel.FLASH_LABEL.takeIf { n == com.abrah.nightmare.music.MusicModel.FLASH_ID }
             // ⭐ A part that comes with a video model: that is what to download.
             ?: com.abrah.nightmare.ModelCatalog.video.firstOrNull { s -> (s.files + s.builds.flatMap { it.files }).any { it.url.substringAfterLast('/') == n } }?.label
     }
@@ -583,7 +586,13 @@ class ComfyCanvasNode(val def: NodeDef) : NodeType {
         s.under == null || (params[s.under.first]?.ifBlank { null } ?: input(s.under.first)?.default?.toString()) == s.under.second
 
     /** ⭐ The settings [node] has with its choices as they are, in ComfyUI's order: what the panel lists. */
-    fun settings(node: Node): List<Slot> = slots.filter { it.input.literal && chosen(it, node.params) }.distinctBy { it.key }
+    fun settings(node: Node): List<Slot> = slots.filter { it.input.literal && chosen(it, node.params) && (!it.input.idle || told(node, it)) }.distinctBy { it.key }
+
+    /** Whether [s] was wired or set to something else than it starts on: one the engine does not read ([In.idle]) is seen only then. */
+    private fun told(node: Node, s: Slot): Boolean = s.key in node.inputs || node.params[s.key]?.ifBlank { null }?.let { v ->
+        val first = startsOn(s.input)
+        v != first && (v.toDoubleOrNull() == null || v.toDoubleOrNull() != first.toDoubleOrNull())
+    } == true
 
     /** ⭐ The lists [node] has nothing chosen in yet. */
     fun empties(node: Node): List<Slot> = settings(node).filter { it.input.type == "COMBO" && node.params[it.key].isNullOrBlank() && !isPort(node, it.key) }
@@ -602,7 +611,7 @@ class ComfyCanvasNode(val def: NodeDef) : NodeType {
             val g = all.first().grown?.grow
             if (g == null) {
                 val s = all.first()
-                if (!s.input.literal || isPort(node, group)) out += Port(s.key, s.input.type)
+                if (!s.input.literal || s.input.port || isPort(node, group)) out += Port(s.key, s.input.type)
             } else {
                 // ⭐ One free port after the last that is wired, as ComfyUI grows them.
                 val last = all.indexOfLast { it.key in node.inputs }
@@ -635,10 +644,11 @@ class ComfyCanvasNode(val def: NodeDef) : NodeType {
     /** ComfyUI's default; for a list without one its first, where that is known without a phone. */
     private fun startsOn(i: In): String = written(i.default ?: if (i.type == "COMBO") ComfyCanvas.fixed(i)?.first() else null)
 
-    private fun written(v: Any?): String = when (v) { null -> ""; is Double -> LoraSpec.number(v); else -> v.toString() }
+    /** ⚠ To the last digit: a default cut to two is another value, and looks like one somebody set. */
+    private fun written(v: Any?): String = when (v) { null -> ""; is Double -> v.toBigDecimal().stripTrailingZeros().toPlainString(); else -> v.toString() }
 
     /** The long texts, shown in the node as they are written. */
-    override val prose: List<String> = slots.filter { it.input.multiline }.map { it.key } + (if (def.cls == "PreviewAny") listOf(TEXT) else emptyList())
+    override val prose: List<String> = slots.filter { it.input.multiline && !it.input.idle }.map { it.key } + (if (def.cls == "PreviewAny") listOf(TEXT) else emptyList())
 
     /** ⭐ The other settings, a line each, as a node of ComfyUI shows them, by the names they are set with. */
     override fun rows(node: Node): List<Pair<String, String>> = settings(node)

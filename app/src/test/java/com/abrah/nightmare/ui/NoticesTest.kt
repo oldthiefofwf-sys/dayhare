@@ -42,7 +42,7 @@ class NoticesTest {
         val text = File("../licenses/THIRD_PARTY.txt").readText()
         val staged = Regex("lib/arm64-v8a/(lib\\w+?)(?:_ggml-htp-v\\d+)?\\.so").findAll(File("../tools/stage_from_release.sh").readText())
             .map { it.groupValues[1] }.toSet()
-        assertTrue(staged.size > 5)
+        assertTrue("$staged", staged.containsAll(listOf("libnmqnn", "libstable_diffusion_core")))
         assertEquals(emptyList<String>(), staged.filter { it !in text && it.substringBefore('_') + "_*" !in text })
     }
 

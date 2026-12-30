@@ -170,7 +170,6 @@ class DitRouteTest {
                 Case("an fp8 import", fp8, s25, true),
                 Case("a Q4_0 import", import(CustomModels.DIT_GGUF), s25, true),
                 Case("a 16-bit or K-quant import", fp8.copy(int8Helps = false), s25, false),
-                Case("Iris, not approved", ModelCatalog.byId("iris_3b_turbo")!!, s25, false),
                 Case("Wan 2.2 Turbo on an 8 Elite", ModelCatalog.WAN22, s25, true),
                 Case("Wan 2.2 Turbo on an 8 Gen 3, not measured", ModelCatalog.WAN22, g3, false),
                 Case("Wan 2.2 Turbo on an 8 Elite Gen 5, not measured", ModelCatalog.WAN22, g5, false),
@@ -222,11 +221,31 @@ class DitRouteTest {
         }
     }
 
+    /** ⭐ MiniMax H3 Image: INT8 is Auto's on the 8 Elite, where its pictures were looked at, and a pick on v75 and v81. An import of it has no such row. */
+    @Test
+    fun h3ImageInt8IsAutosOnlyWhereMeasured() {
+        val m = ModelCatalog.byId("minimax_h3_image")!!
+        for ((arch, soc) in listOf(75 to "SM8650", 79 to "SM8750", 81 to "SM8850")) {
+            val c = s25.copy(arch = arch, soc = soc)
+            DitRoute.setForTest(emptyMap())
+            assertTrue("$soc: the row", RunOn.NPU_INT8 in DitRoute.rows(m))
+            assertEquals("$soc: it can be picked", null, DitRoute.whyNot(m, RunOn.NPU_INT8, c))
+            assertEquals("$soc: Auto", arch == 79, DitRoute.int8(m, c))
+            assertEquals("$soc: its launch", if (arch == 79) mapOf(BackendProcess.W8A8_KEY to "1") else emptyMap<String, String>(), BackendProcess.hmxEnv(m, c))
+            DitRoute.setForTest(mapOf(m.id to RunOn.NPU_INT8))
+            assertEquals("$soc: the pick, with no other family's switch", mapOf(BackendProcess.W8A8_KEY to "1"), BackendProcess.hmxEnv(m, c))
+            DitRoute.setForTest(mapOf(m.id to RunOn.NPU))
+            assertEquals("$soc: 16-bit by hand", false, DitRoute.int8(m, c))
+        }
+        DitRoute.setForTest(emptyMap())
+        assertTrue("an import", RunOn.NPU_INT8 !in DitRoute.rows(m.copy(id = "custom_h3")))
+    }
+
     /** ⭐ FLUX.3 Klein and Fibo 2.0: the row is there, Auto is INT8 only on the 8 Elite, for the two with measured pairs, and INT8 fuses their blocks. */
     @Test
     fun flux3AndFiboInt8IsAPickAndAutosWhereMeasured() {
         val keys = mapOf("flux3_klein" to BackendProcess.FLUX3_FUSED_KEY, "fibo2_edit_turbo" to BackendProcess.FIBO2_FUSED_KEY, "fibo2_dev" to BackendProcess.FIBO2_FUSED_KEY)
-        assertEquals(DitRoute.INT8_PICKS, keys.keys)
+        assertEquals(DitRoute.INT8_PICKS - "minimax_h3_image", keys.keys)
         for ((id, key) in keys) for ((arch, soc) in listOf(75 to "SM8650", 79 to "SM8750", 81 to "SM8850")) {
             val m = ModelCatalog.byId(id)!!
             val c = s25.copy(arch = arch, soc = soc)
@@ -255,7 +274,7 @@ class DitRouteTest {
     fun aFailedInt8TestTurnsInt8Off() {
         DitGpu.openClForTest = true
         val int8 = ModelCatalog.all.filter { DitRoute.autoInt8(it, s25) }
-        assertEquals("every approved family, Qwen Turbo, FLUX.3 and Fibo", DitRoute.INT8_FAMILIES + Family.QWEN21 + Family.FLUX3 + Family.FIBO2, int8.map { it.family }.toSet())
+        assertEquals("every approved family, Qwen Turbo, FLUX.3, Fibo and H3 Image", DitRoute.INT8_FAMILIES + Family.QWEN21 + Family.FLUX3 + Family.FIBO2 + Family.H3IMAGE, int8.map { it.family }.toSet())
         DitRoute.setForTest(int8.drop(1).associate { it.id to RunOn.NPU_INT8 })  // the first stays on Auto
         assertTrue("before: INT8, by Auto and by hand", int8.all { DitRoute.int8(it, s25) })
         // A phone that passed the test (or has not run it): no reason on any row, so the popup says nothing of a test.
@@ -272,7 +291,7 @@ class DitRouteTest {
 
     /**
      * ⭐ Qwen's fused blocks (engine `dit/240`) run with INT8 alone. Everywhere else the launch turns them off, so the 16-bit pick
-     * draws the picture 1.6.483 drew at that seed, and the 8s chips get the graph they were tested with.
+     * draws the picture 1.6.483 drew at that seed. ⭐ The 8s chips run Turbo in INT8 alone: fused, as it was measured there (GitHub #226).
      */
     @Test
     fun qwenKeepsItsOldGraphOutsideInt8() {
@@ -291,7 +310,9 @@ class DitRouteTest {
         DitRoute.setForTest(emptyMap())
         val s8 = BackendProcess.hmxEnv(qwenTurbo, s8g4)
         assertEquals("an 8s Gen 4: its own INT8 route", "1", s8[BackendProcess.W8A8_KEY])
-        assertEquals("...on the old graph", "0", s8[BackendProcess.QWEN21_FUSED_KEY])
+        assertFalse("...fused", BackendProcess.QWEN21_FUSED_KEY in s8)
+        val import = import(CustomModels.DIT_GGUF, Family.QWEN21)
+        assertEquals("...an import on the old graph, as before", "0", BackendProcess.hmxEnv(import, s8g4)[BackendProcess.QWEN21_FUSED_KEY])
         assertEquals("Diagnose's NPU legs", mapOf(off), BackendProcess.qwenFusedEnv(qwenTurbo, int8 = false))
         assertEquals("Diagnose's 16-bit leg is the 16-bit pick", "0", BlankDiagnosis.BITS16.env[BackendProcess.QWEN21_FUSED_KEY])
         val base = ModelCatalog.byId("qwen_image_2_1")!!

@@ -12,6 +12,9 @@ models, upscalers and tools too.
 The list has three parts: **Installed** (the model in use first), **Available**, and, folded
 away at the bottom, **Not for this phone**: models your chip or RAM cannot run.
 
+To see what takes the most space, tap **In use first** beside **Installed** and pick **Largest first**. It sorts
+**Installed tools**, under the models, too.
+
 **All** has two more. **Recommended**, after Installed, is the best model of each kind for your
 phone's chip that you do not have yet: best quality, quick edits, anime, the smallest, SDXL and
 video, where the chip runs them. Tap **Why is this recommended?** on a card for what it is best at
@@ -64,6 +67,13 @@ free as it starts. The 7 Gen 4 uses the same 8-bit mode, and Auto stays on the N
 On an 8 Elite, Wan 2.2 Turbo and Fun Control have it too. It pays off for large clips: on a Galaxy S25, 25 frames of Wan 2.2
 Turbo at 1280 × 704 went from 89 to 70 seconds, at 832 × 480 it was 3 to 14 % faster, and the clip differs slightly at the
 same seed. **Auto** uses it for Wan 2.2 Turbo; pick **NPU** for 16-bit. For Fun Control Auto stays 16-bit.
+
+### Decoder
+
+Where the full decoder of a model would run on the CPU, the app uses a small, fast one: FLUX.2 Klein on the GPU, and Z-Image, Anima
+and Qwen Image 2.1 Turbo on the 8s Gen 3, 8s Gen 4 and 7 Gen 4. For those models the same window has **Decoder**: **Auto** is the
+small one, close to the full one, and **Full** is the model's own, much slower there. On other phones the choice is not shown, because the
+full decoder already runs on the NPU.
 
 ## Delete
 

@@ -267,8 +267,7 @@ class ModelCatalogTest {
                 // ⚠ `klein`/`zimage` since 2026-09-19 (backend-patches/007).
                 // ⚠ `qwen21` since 2026-09-27 (backend-patches/013).
                 // ⚠ `krea2` since 2026-09-28 (backend-patches/014).
-                // ⚠ `iris` since 2026-10-16 (backend-patches/035).
-                spec.backendType in listOf("sd15npu", "sd15npu_inpaint", "sdxl", "anima", "klein", "zimage", "qwen21", "krea2", "iris"),
+                spec.backendType in listOf("sd15npu", "sd15npu_inpaint", "sdxl", "anima", "klein", "zimage", "qwen21", "krea2"),
             )
             assertTrue("${spec.id} has no required files", spec.requiredFiles.isNotEmpty())
             assertTrue("${spec.id} has no resolution", spec.resolutions.isNotEmpty())
@@ -378,8 +377,9 @@ class ModelCatalogTest {
         val anima = ModelCatalog.byId("anima_29b_preview")!!
         assertEquals(32, BackendProcess.vaeTile(anima))
         assertEquals(32, BackendProcess.vaeTile(anima.copy(isCustom = true)))
-        // ⭐ GitHub #143: Qwen decodes on the CPU on a known v73 chip without a right fp16 unit ([QwenDecode]).
+        // ⭐ GitHub #143: Qwen decodes on the CPU on a known v73 chip without a right fp16 unit ([QwenDecode]), but for the small decoder.
         val qwen = ModelCatalog.byId("qwen_image_2_1_turbo")
+        assertEquals(false, BackendProcess.v73CpuVae(qwen, DeviceProbe.Caps(73, 8, measured = true, soc = "SM8635"), small = true))
         assertEquals(true, BackendProcess.v73CpuVae(qwen, DeviceProbe.Caps(73, 8, measured = true, soc = "SM8635")))
         assertEquals(false, BackendProcess.v73CpuVae(qwen, DeviceProbe.Caps(73, 8, measured = true, soc = "SM8550")))
         assertEquals(false, BackendProcess.v73CpuVae(qwen, DeviceProbe.Caps(75, 8, measured = true, soc = "SM8650")))
@@ -463,8 +463,10 @@ class ModelCatalogTest {
             sft.files.forEach { f -> sparseFile(java.io.File(donor, f.name), f.bytes) }
             val borrowed = base.files.filter { base.borrows(own, it) }.map { it.name }
             assertEquals(listOf("llm.gguf", "vae.safetensors", "tokenizer.json"), borrowed)
-            // ⚠ The trap: SFT's DiT and LoRA are exactly Base's sizes.
-            assertEquals(base.files.first { it.name == "dit.gguf" }.bytes, sft.files.first { it.name == "dit.gguf" }.bytes)
+            // ⚠ The trap: SFT's older DiT and its LoRA are exactly Base's sizes.
+            assertEquals(base.files.first { it.name == "dit.gguf" }.bytes, ModelCatalog.MOSS_SFT_OLD_DIT.bytes)
+            sparseFile(java.io.File(donor, "dit.gguf"), ModelCatalog.MOSS_SFT_OLD_DIT.bytes)
+            assertEquals(false, base.borrows(own, base.files.first { it.name == "dit.gguf" }))
         } finally {
             root.deleteRecursively()
         }
@@ -586,7 +588,7 @@ class ModelCatalogTest {
         // ⭐ Klein 4B's Q4_0 since 1.6.257: a tester's Q4_0 import rendered on a real 8s Gen 4 (Saved #7439).
         assertEquals("flux-2-klein-4b-Q4_0.gguf", ModelCatalog.byId("flux2_klein_4b")!!.buildFor(v73)!!.files.first { it.name == "dit.gguf" }.url.substringAfterLast('/'))
         // ⭐ Wan 2.2 Turbo and Fun Control since 1.6.480 (`docs/VIDEO-GGML.md`).
-        for (id in listOf("flux2_klein_9b", "anima_turbo_1_1", "anima_turbo_1_2b", "iris_3b_turbo", "wan22_ti2v_turbo", "wan22_fun5b_control")) {
+        for (id in listOf("flux2_klein_9b", "anima_turbo_1_1", "anima_turbo_1_2b", "wan22_ti2v_turbo", "wan22_fun5b_control")) {
             assertTrue("$id on v73", ModelCatalog.byId(id)!!.buildFor(v73) != null)
         }
         // ⭐ v69 (8 Gen 1), alpha: only what rendered right on the S25 forced to the v69 skel (`docs/DEVICES.md` §3c).
@@ -640,7 +642,12 @@ class ModelCatalogTest {
         }
         assertEquals(ModelCatalog.QWEN21_SHARED, turbo.files.drop(1))
         assertEquals(ModelCatalog.QWEN21_REQUIRED.sorted(), turbo.requiredFiles.sorted())
-        assertEquals(turbo.files.sumOf { it.bytes }, turbo.builds.single().bytes)
+        // ⭐ ...and a second build of the same files and the small decoder, which no chip but the 8s ones and the 7 Gen 4 takes ([QwenSChipTest]).
+        val (plain, small) = turbo.builds
+        assertEquals(turbo.files, plain.files)
+        assertEquals(turbo.files + ModelCatalog.QWEN21_TAE, small.files)
+        for (b in turbo.builds) assertEquals(b.files.sumOf { it.bytes }, b.bytes)
+        assertEquals(plain, turbo.best)
         // ⚠ The base keeps its id and its two builds: flows and installs made before point at it.
         assertEquals(2, ModelCatalog.byId("qwen_image_2_1")!!.builds.size)
     }

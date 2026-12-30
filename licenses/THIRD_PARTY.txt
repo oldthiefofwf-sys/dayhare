@@ -568,7 +568,7 @@ THE SOFTWARE.
 
 ==============================================================================
 ggml
-In libace_*, libyue_*, libflash_* and the skels in assets/ditlibs.
+In the skels in assets/ditlibs, and in the music engines the app downloads (libace_*, libyue_*, libflash_*).
 ==============================================================================
 
 MIT License
@@ -624,7 +624,7 @@ SOFTWARE.
 
 ==============================================================================
 acestep.cpp
-In libace_synth.so, libace_lm.so; its MP3 encoder in libnmmp3.so.
+Its MP3 encoder is in libnmmp3.so; the rest in the music engine the app downloads (libace_synth.so, libace_lm.so).
 ==============================================================================
 
 MIT License
@@ -652,7 +652,7 @@ SOFTWARE.
 
 ==============================================================================
 yue2.cpp
-In libyue_synth.so, libyue_transcribe.so.
+In the music engine the app downloads (libyue_synth.so, libyue_transcribe.so).
 ==============================================================================
 
 MIT License
@@ -680,7 +680,7 @@ SOFTWARE.
 
 ==============================================================================
 LLVM: libc++ and the OpenMP runtime
-libc++_shared.so, libflash_omp.so, and the C++ library inside the other libraries.
+libc++_shared.so, the C++ library inside the other libraries, and libflash_omp.so, which the app downloads.
 ==============================================================================
 
 ==============================================================================
@@ -1053,7 +1053,7 @@ For:
   tokenizers-cpp, MLC AI, in the fork of xororz: In libstable_diffusion_core.so.
   Hugging Face tokenizers 0.21.1: In libstable_diffusion_core.so.
   SentencePiece, Google: In libstable_diffusion_core.so.
-  audio.cpp, Copyright 2026 ShugoAI LLC: libflash_cli.so.
+  audio.cpp, Copyright 2026 ShugoAI LLC: libflash_cli.so, which the app downloads.
   Comfyui-Moss-LayoutPrompt, LinXce: ported to Kotlin in MossLayout.kt (changed).
   AndroidX, Jetpack Compose, Material 3, The Android Open Source Project: the app.
   Kotlin and kotlinx.coroutines, JetBrains s.r.o. and contributors: the app.

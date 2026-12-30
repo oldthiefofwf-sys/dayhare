@@ -40,10 +40,8 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -236,7 +234,7 @@ private fun AgentChat(ui: AgentUi, act: AgentActions, modifier: Modifier) {
                     ) { StudioOutlinedButton(onClick = act.onCancelDownload) { Text(stringResource(R.string.cancel)) } }
                 }
             }
-            if (ui.busy && live == null && ui.download == null) item { LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 8.dp)) }
+            if (ui.busy && live == null && ui.download == null) item { StudioLinearProgress(null, Modifier.fillMaxWidth().padding(vertical = 8.dp)) }
         }
         // ⭐ "N new messages" — a tap goes to the FIRST of them, not the end.
         firstUnseen?.let { from ->
@@ -401,9 +399,9 @@ private fun ChatRow(item: ChatItem, act: AgentActions) {
                     // ⚠ The safe option first and the action last, where the thumb lands — §8.1's order.
                     item.options.asReversed().forEachIndexed { i, o ->
                         if (i == item.options.size - 1) {
-                            StudioButton(onClick = { act.onAnswer(item.id, o) }, shape = RoundedCornerShape(12.dp)) { Text(com.abrah.nightmare.agent.AgentTools.label(ctx, o)) }
+                            StudioButton(onClick = { act.onAnswer(item.id, o) }) { Text(com.abrah.nightmare.agent.AgentTools.label(ctx, o)) }
                         } else {
-                            StudioOutlinedButton(onClick = { act.onAnswer(item.id, o) }, shape = RoundedCornerShape(12.dp)) { Text(com.abrah.nightmare.agent.AgentTools.label(ctx, o)) }
+                            StudioOutlinedButton(onClick = { act.onAnswer(item.id, o) }) { Text(com.abrah.nightmare.agent.AgentTools.label(ctx, o)) }
                         }
                     }
                 }
@@ -502,7 +500,7 @@ private fun AgentSetup(ui: AgentUi, act: AgentActions, onSave: (SetupInput) -> U
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = 4.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Text(stringResource(R.string.agent_note), style = NoteTextStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        NameWithInfo(stringResource(R.string.agent_note_short), stringResource(R.string.agent_note), style = NoteTextStyle)
         // ⭐ Saved setups — tap one to use it, ✕ to forget it (the user's call, 2026-10-08).
         if (ui.profiles.isNotEmpty()) {
             Text(stringResource(R.string.agent_profiles), style = MaterialTheme.typography.labelLarge)
@@ -530,7 +528,7 @@ private fun AgentSetup(ui: AgentUi, act: AgentActions, onSave: (SetupInput) -> U
             },
         )
         if (provider == Provider.CUSTOM) {
-            OutlinedTextField(
+            StudioTextField(
                 value = base, onValueChange = { base = it.trim() }, singleLine = true,
                 label = { Text(stringResource(R.string.agent_base_url)) },
                 placeholder = { Text("http://192.168.0.10:8080/v1") },
@@ -538,7 +536,7 @@ private fun AgentSetup(ui: AgentUi, act: AgentActions, onSave: (SetupInput) -> U
                 modifier = Modifier.fillMaxWidth(),
             )
         }
-        OutlinedTextField(
+        StudioTextField(
             value = key, onValueChange = { key = it.trim() }, singleLine = true,
             label = { Text(stringResource(R.string.agent_key)) },
             // ⭐ Under the box, always: in it, the words came up only once the box was tapped, and a saved key looked like none (2026-12-28).
@@ -549,7 +547,7 @@ private fun AgentSetup(ui: AgentUi, act: AgentActions, onSave: (SetupInput) -> U
         provider.keyPage?.let { page ->
             StudioTextButton(onClick = { runCatching { uri.openUri(page) } }) { Text(stringResource(R.string.agent_get_key, provider.label)) }
         }
-        OutlinedTextField(
+        StudioTextField(
             value = model, onValueChange = { model = it.trim() }, singleLine = true,
             label = { Text(stringResource(R.string.agent_model)) },
             placeholder = { Text(stringResource(R.string.agent_model_search)) },
@@ -584,14 +582,14 @@ private fun AgentSetup(ui: AgentUi, act: AgentActions, onSave: (SetupInput) -> U
             }
         }
         // ⭐ The person's own instructions, added to the agent's — style, language, what to allow.
-        OutlinedTextField(
+        StudioTextField(
             value = instructions, onValueChange = { instructions = it },
             label = { Text(stringResource(R.string.agent_instructions)) },
             placeholder = { Text(stringResource(R.string.agent_instructions_hint)) },
             minLines = 3, maxLines = 8,
             modifier = Modifier.fillMaxWidth(),
         )
-        OutlinedTextField(
+        StudioTextField(
             value = profileName, onValueChange = { profileName = it }, singleLine = true,
             label = { Text(stringResource(R.string.agent_profile_name)) },
             modifier = Modifier.fillMaxWidth(),

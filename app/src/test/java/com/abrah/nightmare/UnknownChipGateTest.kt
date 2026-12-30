@@ -103,13 +103,16 @@ class UnknownChipGateTest {
             assertNull("$id: the DiT floor stays v73", moss.builds.firstOrNull { it.runsOn(gen2.copy(arch = 69, soc = "SM8450")) })
             assertNotNull("$id on the 8 Gen 3", moss.buildFor(gen2.copy(arch = 75, soc = "SM8650")))
         }
-        // ⭐ Qwen Turbo: the two with a right fp16 unit, and none of the others (their decode is minutes on the CPU)
+        // ⭐ Qwen Turbo: the two with a right fp16 unit, and since GitHub #226 the 8s chips and the 7 Gen 4 with the small decoder ([QwenSChipTest])
         val qwen = ModelCatalog.byId("qwen_image_2_1_turbo")!!
         for (c in listOf(gen2, gen2.copy(soc = "SM7675"))) {
             assertNotNull("Qwen Turbo on ${c.soc}", qwen.buildFor(c))
             assertTrue("Qwen Turbo on ${c.soc} says experimental", qwen.v73ExperimentalOn(c))
         }
-        for (c in listOf(gen3s, gen4s, gen2.copy(soc = "SM7750", vtcmMb = 4, measured = true))) assertNull("Qwen Turbo on ${c.soc}", qwen.buildFor(c))
+        for (c in listOf(gen3s, gen4s, gen2.copy(soc = "SM7750", vtcmMb = 4, measured = true))) {
+            assertTrue("Qwen Turbo on ${c.soc}", qwen.buildFor(c)!!.fp16WrongOnly)
+            assertFalse("${c.soc}: its own note", qwen.v73ExperimentalOn(c))
+        }
         assertNull("the Qwen Image 2.1 base stays v75", ModelCatalog.byId("qwen_image_2_1")!!.buildFor(gen4s))
     }
 
@@ -196,7 +199,8 @@ class UnknownChipGateTest {
      * the `_min` builds, and failed every launch with `QnnDsp No Snapdragon SOC detected`. A chip KNOWN not to be a
      * Snapdragon now gets no NPU build and no NPU-only flow; a Snapdragon, or a chip that says nothing, is unaffected.
      * ⚠ Text to image and Image to image stay open (Saved #7881-7883): an imported SDXL MNN model renders
-     * them on the GPU or CPU on any chip. Dimming every flow was too wide. ⭐ Upscale runs on the GPU there, so it is open too.
+     * them on the GPU or CPU on any chip. Dimming every flow was too wide. ⭐ Upscale runs on the GPU there, so it is open too,
+     * and so is Remove background, on the CPU (2026-12-26).
      */
     @Test
     fun aChipKnownNotToBeSnapdragonRunsOnlyWhatNeedsNoNpu() {
@@ -215,7 +219,7 @@ class UnknownChipGateTest {
         assertTrue("a known non-Snapdragon is not an unknown chip to be offered everything", mtk.known)
         assertFalse(mtk.supportsArch(DeviceProbe.FLOOR_ARCH))
         assertEquals(
-            setOf("txt2img", "img2img", "upscale", "comfy_parts", "comfy_i2i", "comfy_upscale"),
+            setOf("txt2img", "img2img", "upscale", "remove_bg", "comfy_parts", "comfy_i2i", "comfy_upscale", "comfy_cutout"),
             com.abrah.nightmare.canvas.RECIPES.filter { it.runsOnDevice(mtk) }.map { it.id }.toSet(),
         )
         assertEquals(emptyList<String>(), ModelCatalog.builtIn.filter { it.buildFor(mtk) != null }.map { it.id })

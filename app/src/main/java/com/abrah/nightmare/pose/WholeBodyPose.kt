@@ -191,7 +191,26 @@ object WholeBodyPose {
      * not installed ([readsPictures]) or [cancel] stopped it. Nobody found is a black picture, the ControlNet's "no pose", as
      * [PoseDetector.skeleton] answers. ⚠ Blocking: one finder pass, then one DWPose pass a person.
      */
-    fun skeleton(context: Context, picture: Bitmap): Bitmap? {
+    fun skeleton(context: Context, picture: Bitmap): Bitmap? =
+        read(context, picture)?.let { OpenPoseRender.renderReference(it, picture.width, picture.height) }
+
+    /** ⭐ …their 18 body joints alone, for a ControlNet that reads no skeleton ([DepthFigure]). ⚠ Blocking. */
+    fun people(context: Context, picture: Bitmap): List<OpenPoseRender.Pose>? =
+        read(context, picture)?.map { OpenPoseRender.bodyOf(it, picture.width, picture.height) }
+
+    /** ⭐ The 133 points of the largest person in [picture], for [BodyReader]; with nobody found the whole picture is read. ⚠ Blocking. */
+    fun largest(context: Context, picture: Bitmap): FloatArray? {
+        idle.begin()
+        try {
+            val f = finder(context) ?: return null
+            val box = PersonFinder.find(f, picture).maxByOrNull { (it.box[2] - it.box[0]) * (it.box[3] - it.box[1]) }?.box
+            return points(context, picture, box ?: floatArrayOf(0f, 0f, picture.width.toFloat(), picture.height.toFloat()))
+        } finally {
+            idle.end()
+        }
+    }
+
+    private fun read(context: Context, picture: Bitmap): List<FloatArray>? {
         idle.begin()
         val me = Thread.currentThread()
         val stop = java.util.concurrent.atomic.AtomicBoolean().also { stops[me] = it }
@@ -211,7 +230,7 @@ object WholeBodyPose {
                 people = listOfNotNull(points(context, picture, all)?.takeIf { isSomebody(it) })
             }
             Log.i(TAG, "${found.size} people found, ${read.size} read in ${System.currentTimeMillis() - started} ms")
-            return OpenPoseRender.renderReference(people, picture.width, picture.height)
+            return people
         } finally {
             stops.remove(me, stop)
             idle.end()

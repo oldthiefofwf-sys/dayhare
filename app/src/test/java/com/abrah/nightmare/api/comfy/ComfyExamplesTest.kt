@@ -14,7 +14,7 @@ import java.io.File
 import java.nio.file.Files
 
 /**
- * ⭐⭐ Whole workflows, planned and run on [FakePhone]: the ones shipped in `examples/comfyui` against their `expected.json`, and ten of
+ * ⭐⭐ Whole workflows, planned and run on [FakePhone]: the ones shipped in `examples/comfyui` against their `expected.json`, and eleven of
  * ComfyUI's official templates (`resources/comfy-templates`), each a render of the model it was made for.
  */
 @RunWith(RobolectricTestRunner::class)
@@ -89,6 +89,15 @@ class ComfyExamplesTest {
         for (id in flow.keys()) flow.getJSONObject(id).takeIf { it.getString("class_type") == "LoadImage" }?.getJSONObject("inputs")?.getString("image")
             ?.let { files.upload(FakePhone.picture(1024, 1024) { x, y -> if (x in 300..600 && y in 300..600) 0 else 255 }, it, "", "input", true) }
         return try { run(text).phone.jobs.single() } catch (e: Refused) { throw AssertionError("$name: ${e.message}") }
+    }
+
+    /** ⭐ …and the one of ACE-Music V1 Flash as ComfyUI has it, the score written by a node of its own. */
+    @Test fun theOfficialFlashTemplateIsASong() {
+        val r = run(javaClass.getResource("/comfy-templates/audio_ace_music_flash.json")!!.readText())
+        val j = r.phone.sung.single()
+        assertEquals(listOf("flash", 60, 15, 42, "ab3"), listOf(j.song.id, j.seconds, j.steps, j.seed, j.sampler))
+        assertTrue("$j", j.score && j.mp3 && j.lyrics.startsWith("[Verse"))
+        assertEquals("${r.notes.map { it.text }}", 1, r.notes.size)
     }
 
     @Test fun theOfficialTemplatesAreRendersOfTheirModels() {

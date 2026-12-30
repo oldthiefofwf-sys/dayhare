@@ -1,6 +1,7 @@
 package com.abrah.nightmare
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.BufferedReader
@@ -908,6 +909,8 @@ object Ops {
         scheduler: String? = null,
         /** ⭐ The caller takes [Decoded.bitmap]: the picture may come as plain pixels ([RawPicture]), and [Decoded.png] is then empty. */
         pixels: Boolean = false,
+        /** ⭐ Anima's depth picture, at exactly [width] x [height] ([AnimaControl]). ⚠ Refused by a backend launched without [ContextKey.control]. */
+        control: DepthControl? = null,
         onProgress: (Progress) -> Unit = {},
     ): Result<Decoded> {
         val format = RawPicture.format(pixels, width, height)
@@ -963,6 +966,11 @@ object Ops {
                         },
                     )
                 }
+                if (control != null) {
+                    put("control_image", android.util.Base64.encodeToString(control.png, android.util.Base64.NO_WRAP))
+                    put("control_strength", control.strength)
+                    put("control_end", control.end)
+                }
                 if (referencePngs.isNotEmpty()) {
                     put(
                         "reference_images",
@@ -984,11 +992,13 @@ object Ops {
         if (mossPreview) MossPreview.begin()
         RunFacts.pictureAsked()
         var arrived = 0L
-        val r = Backend.postSse("/generate?stream=1", body, readTimeoutMs = Backend.DIT_SSE_READ_TIMEOUT_MS) { ev ->
+        FinishNow.reset()
+        val r = try { Backend.postSse("/generate?stream=1", body, readTimeoutMs = Backend.DIT_SSE_READ_TIMEOUT_MS) { ev ->
             val cameAt = System.nanoTime()
             val j = try { JSONObject(ev.data) } catch (e: Exception) { null }
             when (j?.optString("type")) {
                 "progress" -> {
+                    FinishNow.frame(j.optBoolean("can_finish"), j.optInt("step"))
                     // ⚠ A frame without a picture is normal (the first steps, a failed preview decode): no picture this step.
                     val b64 = j.optString("image")
                     val sent = if (b64.isNullOrEmpty()) null else runCatching {
@@ -1008,7 +1018,7 @@ object Ops {
                 else -> streamError = streamError
                     ?: "unrecognised frame \"${ev.name}\": ${ev.data.take(120)}"
             }
-        }
+        } } finally { FinishNow.reset() }
         // ⭐ TG-046: what the picture forming cost on the wire (a run log reader sees whether this family sends any).
         if (previewFrames > 0) android.util.Log.i("Backend", "generate: $previewFrames preview frames, ${previewBytes / 1024} KB")
         if (streamFailed(r.code, complete != null)) return Result.Err(r.code, r.body)
@@ -1044,9 +1054,10 @@ object Ops {
             if (raw) decodeMs = (built - unpacked) / 1_000_000
             checkMs = (System.nanoTime() - built) / 1_000_000
         }
-        if (BackendProcess.launchedV73Qwen) QwenDecode.wrong(BackendProcess.launchedNpuDecode, blank != null, blank == null && qwenInBands(bitmap, sent))?.let { return Result.Err(200, it) }
+        if (BackendProcess.launchedV73Qwen) QwenDecode.wrong(BackendProcess.launchedNpuDecode, blank != null, blank == null && qwenInBands(bitmap, sent), doubt = BackendProcess.launchAfterAbnormalEnd)?.let { return Result.Err(200, it) }
         blank?.let { return Result.Err(200, it) }
-        return Result.Ok(Decoded(if (raw) ByteArray(0) else sent, "", j.optLong("generation_time_ms"), wireMs, bitmap))
+        return Result.Ok(Decoded(if (raw) ByteArray(0) else sent, "", j.optLong("generation_time_ms"), wireMs, bitmap,
+            finished = (j.optInt("finished_at") to j.optInt("steps_planned")).takeIf { (at, of) -> at in 1 until of }))
     }
 
     /**
@@ -1115,6 +1126,8 @@ object Ops {
         val serverMs: Long,
         /** ⭐ MiniMax H3's soundtrack beside the frames (backend 050): "NMA1", int32 LE rate and channels, int64 frames, f32. */
         val audioPath: String? = null,
+        /** ⭐ Where the clip's last latents are (`keepLatents`), or null when the engine left none: it is older than interface 113. */
+        val latentsPath: String? = null,
     )
 
     /**
@@ -1146,6 +1159,17 @@ object Ops {
         /** ⭐ Backend 033: an NMV1 control video's PATH (too big for base64) and the reference picture. */
         controlVideo: String? = null,
         refPng: ByteArray? = null,
+        /**
+         * ⭐ The video schedule's shift for this clip ([ModelCatalog.videoShift]), or null for the engine's own. ⚠ A request field: the
+         * engine reads `NM_DIT_FLOW_SHIFT` for pictures only.
+         */
+        flowShift: Double? = null,
+        /**
+         * ⭐ MiniMax H3 (backend 060): a file the clip's last picture and sound latents go to, and such a file of the clip before, whose last
+         * [com.abrah.nightmare.npu.WanParts.HELD] frames are this clip's first. ⚠ [continueLatents] never with [startPng]: refused.
+         */
+        keepLatents: String? = null,
+        continueLatents: String? = null,
     ): Result<Clip> {
         val body = JSONObject()
             .put("prompt", prompt)
@@ -1160,6 +1184,7 @@ object Ops {
             .put("sample_method", sampleMethod)
             // ⭐ None = the engine's own schedule (MiniMax H3's FastH3 knots, `dit/072`).
             .apply { if (sigmas.isNotEmpty()) put("sigmas", org.json.JSONArray(sigmas)) }
+            .apply { if (flowShift != null) put("flow_shift", flowShift) }
             // ⭐ No tiling args = whole-clip decode in the VAE's own chunks (MiniMax H3's).
             .put("temporal_tiling", tilingArgs.isNotEmpty())
             .put("tiling_args", tilingArgs)
@@ -1171,6 +1196,10 @@ object Ops {
                     put("image", android.util.Base64.encodeToString(startPng, android.util.Base64.NO_WRAP))
                 }
                 if (controlVideo != null) put("control_video", controlVideo)
+                if (keepLatents != null) put("keep_latents", keepLatents)
+                if (continueLatents != null) {
+                    put("continue_latents", continueLatents).put("continue_frames", com.abrah.nightmare.npu.WanParts.HELD)
+                }
                 if (refPng != null) {
                     put("ref_image", android.util.Base64.encodeToString(refPng, android.util.Base64.NO_WRAP))
                 }
@@ -1211,6 +1240,7 @@ object Ops {
                 j.optString("path", out), j.optInt("frames"), j.optInt("width"), j.optInt("height"),
                 j.optInt("fps", fps), j.optLong("generation_time_ms"),
                 audioPath = j.optString("audio_path").takeIf { it.isNotEmpty() },
+                latentsPath = j.optString("latents_path").takeIf { it.isNotEmpty() },
             )
         )
     }
@@ -1355,6 +1385,8 @@ object Ops {
     data class Decoded(
         val png: ByteArray, val rgbSha: String, val serverMs: Long, val wireMs: Long,
         val bitmap: android.graphics.Bitmap? = null,
+        /** ⭐ [FinishNow]: the step it ended after, of how many. Null when it ran whole. */
+        val finished: Pair<Int, Int>? = null,
     ) {
         /** ⭐ The picture, whichever way it came; null when a PNG would not decode. */
         fun picture(): android.graphics.Bitmap? = bitmap ?: android.graphics.BitmapFactory.decodeByteArray(png, 0, png.size)
@@ -1419,6 +1451,35 @@ object Ops {
         if (caps.qualcomm) emptyMap() else mapOf("X-Upscaler-Device" to "CPU")
 
     /**
+     * ⚠ Tiles of 1024 px, 768 apart: 4096x4096 is 25 of them, 196 s on the S25 Ultra (2026-12-29). The most the app asks for is 49: 3x of a
+     * 1365 px picture is its 4x made smaller, about 6.5 minutes there by the same rate. The rest is room for the slower chips.
+     */
+    private const val RESTORE_TIMEOUT_MS = 1_800_000
+
+    /**
+     * ⭐ [upscale] through the diffusion upscaler (`/upscale` with a `.gguf`, backend 061), enlarging [factor] 2 or 4 times.
+     * ⚠ That request answers once, at the end, so its steps are asked for beside it.
+     */
+    suspend fun restore(
+        rgb: ByteArray, width: Int, height: Int, upscalerPath: String, factor: Int, onProgress: (Progress) -> Unit,
+    ): Result<Upscaled> = kotlinx.coroutines.coroutineScope {
+        val t0 = System.nanoTime()
+        val watch = launch {
+            while (true) {
+                kotlinx.coroutines.delay(1_000)
+                val j = runCatching { JSONObject(Backend.probe("/upscale_progress").body) }.getOrNull() ?: continue
+                val total = j.optInt("total")
+                if (total > 0) onProgress(Progress(j.optInt("done"), total, (System.nanoTime() - t0) / 1_000_000))
+            }
+        }
+        try {
+            upscale(rgb, width, height, upscalerPath, mapOf("X-Upscaler-Factor" to factor.toString()), RESTORE_TIMEOUT_MS)
+        } finally {
+            watch.cancel()
+        }
+    }
+
+    /**
      * ⭐⭐ 4x a picture on the NPU, through the upscaler at [upscalerPath].
      *
      * ⚠⚠ **This op does NOT join the context key, and that is the whole reason
@@ -1443,6 +1504,9 @@ object Ops {
         width: Int,
         height: Int,
         upscalerPath: String,
+        /** ⭐ What the diffusion upscaler is asked for beside the picture ([restore]). */
+        more: Map<String, String> = emptyMap(),
+        readTimeoutMs: Int = UPSCALE_TIMEOUT_MS,
     ): Result<Upscaled> {
         val want = 3L * width * height
         // ⚠ Checked HERE, not left to the server. The backend throws a 400 with
@@ -1461,8 +1525,8 @@ object Ops {
                 "X-Image-Width" to width.toString(),
                 "X-Image-Height" to height.toString(),
                 "X-Upscaler-Path" to upscalerPath,
-            ) + upscalerDevice(DeviceProbe.caps()),
-            readTimeoutMs = UPSCALE_TIMEOUT_MS,
+            ) + upscalerDevice(DeviceProbe.caps()) + more,
+            readTimeoutMs = readTimeoutMs,
         )
         if (r.code != 200) return Result.Err(r.code, r.text)
         return Result.Ok(

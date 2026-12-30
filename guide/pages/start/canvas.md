@@ -34,7 +34,7 @@ asks which model to start with, the fastest or the highest quality, where your p
 
 Above Run, right of the seed, are two small cards and how much memory the phone has free, e.g. `RAM 4.9 / 11.7 GB free`:
 
-- **HTP: v79** is your phone's NPU (`N/A` when there is no Snapdragon NPU). Tap it for the **Device** page.
+- The small grey **v79** is your phone's NPU (`HTP: N/A` when there is no Snapdragon NPU). Tap it for the **Device** page.
 - **NPU INT8**, **NPU**, **GPU** or **CPU** is where this flow's model runs. Tap it to change that (**Run on**, the same
   choice as in the model's ⋮ menu). Only the models that have the choice show it: FLUX, Z-Image, MOSS-Image, Krea 2,
 Anima DiT and the other DiT picture models, and on an 8 Elite Wan 2.2 Turbo and Motion transfer.
@@ -183,8 +183,8 @@ A flow with two or more Image nodes (generate, then inpaint) shows one chip, e.g
 ## Swap flow and Remove input (Default view)
 
 On a flow with one Image node, its page has **Swap flow**, the two-arrow icon at the end of its name: open another flow for the same
-model (text to image, image to image, inpaint, ...). The prompt, seed, steps, CFG, sampler,
-size, LoRAs and the picture come with you; a mask does not.
+model (text to image, image to image, inpaint, ...). The prompt, seed and variation seed, steps, CFG, sampler,
+size, LoRAs, Fix faces, Fix hands and the picture come with you; a mask does not.
 
 On the picture's page, the **✕** at the end of its name (**Remove input**) takes the flow back to
 text to image, keeping the prompt and settings. It asks first.

@@ -33,7 +33,6 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -102,10 +101,12 @@ fun WorkflowsScreen(
             ),
             modifier = Modifier.padding(top = 8.dp),
         ) { page ->
+            val words = longestWord(recipes.map { r -> r.labelRes?.let { stringResource(it) } ?: r.label })
             LazyColumn(
                 // ⚠ No `navigationBarsPadding()` here any more: [LibraryScreen]
                 // applies it for all three tabs, and both would double it.
                 Modifier.fillMaxWidth().padding(top = 10.dp),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = LocalSheetTail.current),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 if (page == 0) {
@@ -132,7 +133,7 @@ fun WorkflowsScreen(
                                     // "Unsupported" treatment for a whole flow
                                     // ([Recipe.runsOnDevice]).
                                     val ok = r.runsOnDevice(caps)
-                                    RecipeCard(r, ok, caps) { onOpenRecipe(r) }
+                                    RecipeCard(r, ok, caps, words) { onOpenRecipe(r) }
                                 }
                             }
                         }
@@ -264,7 +265,7 @@ internal fun NameDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = {
-            OutlinedTextField(
+            StudioTextField(
                 value = name,
                 onValueChange = { name = it },
                 label = { Text(stringResource(R.string.name)) },
@@ -293,6 +294,8 @@ private fun RecipeCard(
     r: Recipe,
     ok: Boolean,
     caps: com.abrah.nightmare.DeviceProbe.Caps,
+    /** [longestWord]: where it does not fit beside the button's word, [OpenFlow] is its arrow alone. */
+    words: androidx.compose.ui.unit.Dp,
     onOpen: () -> Unit,
 ) {
     val fade = if (ok) 1f else 0.45f
@@ -304,45 +307,35 @@ private fun RecipeCard(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
         border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
     ) {
-        // ⭐ The name and Open on one line, what it does under them over the whole width (the user's screenshot, 2026-12-27: beside
-        // the button the text had a third of the card, six lines of it).
+        androidx.compose.foundation.layout.BoxWithConstraints {
+        val wordsFit = openWordsFit(maxWidth, words)
+        // ⚠ The narrowest phones, or a long word: no picture before the name, or the name breaks inside a word even beside the arrow alone.
+        val tile = maxWidth >= words + 132.dp + 48.dp + 2.dp
         Row(
-            Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 12.dp),
+            Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            androidx.compose.foundation.layout.Box(
-                Modifier.size(40.dp).clip(androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
+            if (tile) androidx.compose.foundation.layout.Box(
+                Modifier.size(48.dp).clip(androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
                     .background(MaterialTheme.colorScheme.primaryContainer),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(recipeIcon(r.id), contentDescription = null, tint = MaterialTheme.studio.accentText.copy(alpha = fade), modifier = Modifier.size(22.dp))
+                Icon(recipeIcon(r.id), contentDescription = null, tint = MaterialTheme.studio.accentText.copy(alpha = fade), modifier = Modifier.size(24.dp))
             }
-            androidx.compose.foundation.layout.Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f).padding(end = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
-                    r.labelRes?.let { stringResource(it) } ?: r.label,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = fade),
-                )
-                // ⚠ No section badge: the section is the card around this one (its heading).
-                if (r.minArch > 68) Badge(flowChipLabel(r, caps))
-            }
-            if (ok) {
-                com.abrah.nightmare.ui.StudioButton(onClick = onOpen, shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp)) {
-                    Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-                    androidx.compose.foundation.layout.Spacer(Modifier.width(4.dp))
-                    Text(stringResource(R.string.flows_open))
-                }
-            }
-        }
-        Column(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
-                    r.aboutOn(caps)?.let { stringResource(it) } ?: r.about,
+            if (tile) androidx.compose.foundation.layout.Spacer(Modifier.width(12.dp))
+            val name = r.labelRes?.let { stringResource(it) } ?: r.label
+            Column(Modifier.weight(1f)) {
+                Text(name, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface.copy(alpha = fade))
+                // ⚠ No section badge: the section is the card around this one (its heading). ⚠ No empty row either: the name stood above its (i).
+                if (r.minArch > 68) androidx.compose.foundation.layout.Box(Modifier.padding(top = 6.dp)) { Badge(flowChipLabel(r, caps)) }
+                if (r.costRes != null) Text(
+                    stringResource(r.costRes),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = fade),
                 )
                 // ⭐ Open on a chip with no Snapdragon NPU ([Recipe.anyChip]), and says what it runs with: no download here will.
-                if (ok && !caps.qualcomm) {
+                // ⚠ Not a flow that takes no checkpoint: Remove background brings its own model, for any phone.
+                if (ok && !caps.qualcomm && r.usesCheckpoint) {
                     Text(
                         stringResource(R.string.flow_no_npu_route, caps.soc.ifEmpty { stringResource(R.string.flow_this_chip) }),
                         style = MaterialTheme.typography.bodySmall,
@@ -359,7 +352,55 @@ private fun RecipeCard(
                         color = MaterialTheme.colorScheme.error,
                     )
                 }
+            }
+            // ⭐ One column of (i)s down the list, directly left of Open.
+            InfoBubble(name, r.aboutOn(caps)?.let { stringResource(it) } ?: r.about, Modifier.padding(end = if (ok) 8.dp else 0.dp))
+            // ⭐ On the name's row at every width, as Use on a model's card (2026-12-28: under the name it left room for three flows).
+            if (ok) OpenFlow(onOpen, wordsFit)
         }
+        }
+    }
+}
+
+/**
+ * ⭐ The longest WORD of these names: names wrap between words, never inside one.
+ * ⚠ Measured, not a number: a Russian word is a third longer than an English one, and the font size is the user's.
+ */
+@Composable
+private fun longestWord(names: List<String>): androidx.compose.ui.unit.Dp {
+    val measurer = androidx.compose.ui.text.rememberTextMeasurer()
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val style = MaterialTheme.typography.titleMedium
+    return remember(names, density, style, measurer) {
+        // Chinese, Japanese and Korean break between any two characters: no word there sets a width.
+        val words = names.flatMap { it.split(' ') }.distinct().filter { w -> w.none { it.code >= 0x2E80 } }
+        with(density) { (words.maxOfOrNull { measurer.measure(it, style, softWrap = false).size.width } ?: 0).toDp() }
+    }
+}
+
+/** ⭐ Whether a card this wide holds the longest word, the (i) and the button with its word. The same for every card, so they line up. */
+@Composable
+private fun openWordsFit(card: androidx.compose.ui.unit.Dp, word: androidx.compose.ui.unit.Dp): Boolean {
+    val measurer = androidx.compose.ui.text.rememberTextMeasurer()
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val open = with(density) { measurer.measure(stringResource(R.string.flows_open), MaterialTheme.typography.labelLarge, softWrap = false).size.width.toDp() }
+    // The row's own: 12 + icon 48 + 12, the (i) 40, 8 before the button, 12 after; the button's: 12 + icon 18 + 4 + 12.
+    return card >= word + open + 132.dp + 46.dp + 2.dp
+}
+
+@Composable
+private fun OpenFlow(onOpen: () -> Unit, words: Boolean) {
+    val open = stringResource(R.string.flows_open)
+    // ⭐ Only the icon where the word has no room: a hold says it, as on every icon button.
+    if (!words) com.abrah.nightmare.ui.HintFilledIconButton(
+        onClick = onOpen, hint = open, modifier = Modifier.size(48.dp), shape = androidx.compose.foundation.shape.RoundedCornerShape(com.abrah.nightmare.ui.Radius.control),
+    ) { Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp)) }
+    else com.abrah.nightmare.ui.StudioButton(
+        onClick = onOpen, contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp),
+    ) {
+        Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+        androidx.compose.foundation.layout.Spacer(Modifier.width(4.dp))
+        Text(open)
     }
 }
 
@@ -376,7 +417,7 @@ private fun recipeIcon(id: String): androidx.compose.ui.graphics.vector.ImageVec
     "remove_bg", com.abrah.nightmare.canvas.COMFY_CUTOUT -> TapObjectIcon
     "t2v", "i2v", "h3_ref", "t2v14", "motion", com.abrah.nightmare.canvas.COMFY_T2V, com.abrah.nightmare.canvas.COMFY_I2V, com.abrah.nightmare.canvas.COMFY_H3REF,
     com.abrah.nightmare.canvas.COMFY_T2V14, com.abrah.nightmare.canvas.COMFY_MOTION -> Icons.Filled.PlayArrow
-    com.abrah.nightmare.canvas.MUSIC, com.abrah.nightmare.canvas.COMFY_MUSIC -> MusicIcon
+    com.abrah.nightmare.canvas.MUSIC, com.abrah.nightmare.canvas.COMFY_MUSIC, com.abrah.nightmare.canvas.COMFY_MUSIC_FLASH -> MusicIcon
     else -> FlowsIcon
 }
 

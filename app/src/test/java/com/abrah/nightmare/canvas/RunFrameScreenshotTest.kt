@@ -8,7 +8,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.graphics.asImageBitmap
 import com.abrah.nightmare.goldenPath
 import com.abrah.nightmare.ui.NightmareTheme
-import com.github.takahirom.roborazzi.captureRoboImage
+import com.abrah.nightmare.drawGolden
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -21,7 +21,7 @@ import org.robolectric.annotation.GraphicsMode
 @Config(qualifiers = "w411dp-h891dp-xxhdpi")
 class RunFrameScreenshotTest {
     @Test
-    fun midRun() = captureRoboImage(filePath = goldenPath(this, "run-frame")) {
+    fun midRun() = drawGolden(filePath = goldenPath(this, "run-frame")) {
         NightmareTheme(darkTheme = true) {
             Surface {
                 RunFrame(
@@ -46,7 +46,7 @@ class RunFrameScreenshotTest {
 
     /** ⭐ A song mid-run (walkthrough 1.6.424, item 10): Flash's lines are ACE-Step's, with none of its engine's. */
     @Test
-    fun midSong() = captureRoboImage(filePath = goldenPath(this, "run-frame-song")) {
+    fun midSong() = drawGolden(filePath = goldenPath(this, "run-frame-song")) {
         NightmareTheme(darkTheme = true) {
             Surface {
                 RunFrame(
@@ -66,12 +66,46 @@ class RunFrameScreenshotTest {
         }
     }
 
+    /** ⭐ The melody's count on a 360 dp phone, whole beside the clock: Russian is the longest, at a large font too. */
+    @Test
+    @Config(qualifiers = "ru-w360dp-h640dp-xxhdpi")
+    fun melodyInRussian() = melody("run-frame-melody-ru", 1f)
+
+    @Test
+    @Config(qualifiers = "ru-w360dp-h640dp-xxhdpi")
+    fun melodyInRussianLargeFont() = melody("run-frame-melody-ru-large", 1.5f)
+
+    @Test
+    @Config(qualifiers = "ja-w360dp-h640dp-xxhdpi")
+    fun melodyInJapanese() = melody("run-frame-melody-ja", 1f)
+
+    private fun melody(golden: String, font: Float) = drawGolden(filePath = goldenPath(this, golden)) {
+        val density = androidx.compose.ui.platform.LocalDensity.current.density
+        androidx.compose.runtime.CompositionLocalProvider(
+            androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(density, font),
+        ) {
+            NightmareTheme(darkTheme = true) {
+                Surface {
+                    RunFrame(
+                        RunLogState(
+                            lines = listOf(RunLine("music", "ACE-Music V1 Flash · NPU · 60 s · 15 steps · seed 42")),
+                            now = "ACE-Music V1 Flash", step = 250 to 1500, phase = "writing the melody", startedAtMs = 1L,
+                        ),
+                        aspect = 1f,
+                        modifier = Modifier.fillMaxWidth().padding(12.dp),
+                        fullLogOnTap = false,
+                    )
+                }
+            }
+        }
+    }
+
     /**
      * ⭐ A 1024x1024 DiT render at 3/4 with the engine's 128x128 projection come in: the picture fills the frame, the
      * run is one slim line under it (the 1.6.404 walkthrough: the frame hid it).
      */
     @Test
-    fun midRunForming() = captureRoboImage(filePath = goldenPath(this, "run-frame-forming")) {
+    fun midRunForming() = drawGolden(filePath = goldenPath(this, "run-frame-forming")) {
         NightmareTheme(darkTheme = true) {
             Surface {
                 RunFrame(
@@ -93,7 +127,7 @@ class RunFrameScreenshotTest {
 
     /** ⭐ GitHub #212: every step done, the picture being decoded: the line says so instead of a percentage that stands still. */
     @Test
-    fun midRunDecoding() = captureRoboImage(filePath = goldenPath(this, "run-frame-decoding")) {
+    fun midRunDecoding() = drawGolden(filePath = goldenPath(this, "run-frame-decoding")) {
         NightmareTheme(darkTheme = true) {
             Surface {
                 RunFrame(

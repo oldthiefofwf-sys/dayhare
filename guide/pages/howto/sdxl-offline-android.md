@@ -6,16 +6,16 @@ description: "Run Stable Diffusion 1.5 and SDXL on the phone itself with the fre
 # How do I run Stable Diffusion or SDXL offline on Android?
 
 **Install the free app Nightmare Mobile, download one model over Wi-Fi, and press Run.** Stable Diffusion 1.5 is about
-1 GB and runs on a Snapdragon 888 or newer. SDXL is about 3.5 GB and needs a Snapdragon 8 Gen 3 or newer. After the download,
+1 GB and runs on a Snapdragon 888 or newer. SDXL is about 3.5 GB and needs a Snapdragon 8 Gen 2, 8s Gen 3 or newer. After the download,
 both work without a connection. On a Galaxy S25 Ultra, SD 1.5 takes 3 to 7 seconds and SDXL 6 to 47 seconds a picture.
 
-Checked against app version 1.6.486, December 2026.
+Checked against app version 1.6.492, December 2026.
 
 ## Which one should I take?
 
 | | Stable Diffusion 1.5 | SDXL |
 |---|---|---|
-| Chip | Snapdragon 888 or newer | Snapdragon 8 Gen 3 or newer |
+| Chip | Snapdragon 888 or newer | Snapdragon 8 Gen 2, 8s Gen 3 or newer; most SDXL models need the 8 Gen 3 |
 | Download, each model | about 1 GB | about 3.5 GB |
 | Picture size | 512 up to 1024, depending on the model | 1024x1024, cropped to the shape you choose |
 | Good for | Speed, phones with 8 GB of RAM | Sharper pictures, better composition |
@@ -47,6 +47,7 @@ Measured on one Galaxy S25 Ultra (Snapdragon 8 Elite), October to December 2026.
 | AbsoluteReality | SD 1.5 | 7 s |
 | CuteYukiMix | SD 1.5 | 7 s |
 | Rin Flanime DMD2 | SDXL, made for few steps | 6 s |
+| Juggernaut XL DMD2 | SDXL, made for few steps | 19 s |
 | Juggernaut XL | SDXL | 25 s |
 | Illustrious XL | SDXL | 47 s |
 
@@ -63,7 +64,7 @@ that is why it is so much quicker.
 
 ## Phones without a Snapdragon
 
-On MediaTek Dimensity, Exynos and Google Tensor the app offers no downloads. Text to image and Image to image still run there
+On MediaTek Dimensity, Exynos and Google Tensor the app has no picture models to download. Text to image and Image to image still run there
 with an SDXL model in MNN format that you import yourself with the **+** beside **Models**, on the graphics chip or the
 processor. It is much slower: about 17 seconds for each step at 1024x1024 on the graphics chip of an 8 Elite, and the processor
 is about four times slower than that. If your phone has no Snapdragon, one of the other apps in our
@@ -73,6 +74,7 @@ is about four times slower than that. If your phone has no Snapdragon, one of th
 
 - SD 1.5 and SDXL read English only. A prompt in Russian or Chinese can be translated on the phone first.
 - A phone with less than 16 GB of RAM loads SDXL in parts, to leave memory for your other apps.
+- The SDXL files for the 8 Gen 2, 8s Gen 3 and 8s Gen 4 have only been run on a Galaxy S25 Ultra so far.
 - SDXL draws a 1024 square and crops it. If you want any width and height, use [FLUX.2 Klein](flux2-klein-android.md) or
   Z-Image.
 

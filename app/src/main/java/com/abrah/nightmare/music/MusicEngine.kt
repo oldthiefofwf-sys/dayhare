@@ -2,18 +2,29 @@ package com.abrah.nightmare.music
 
 import android.content.Context
 import android.util.Log
+import com.abrah.nightmare.ModelInstaller
+import com.abrah.nightmare.Prefs
+import com.abrah.nightmare.SharedFiles
+import com.abrah.nightmare.UpscalerCatalog
 import java.io.File
 import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.util.zip.ZipInputStream
 
 /**
  * ⭐⭐ The music engine: acestep.cpp's `ace-synth` (ACE-Step 1.5, MIT) on upstream ggml-hexagon, the text encoder, DiT and
- * VAE all on HTP0 (`docs/MUSIC.md` §0b: 30 s in 37 s, 3 min in 2 min 26 s on the S25). Built by the private CI branch
- * `ace-ci` (patches 001 and 002) and BUNDLED in the app (both builds; the GitHub one since 2026-12-09, the owner: "bundle now, download later"):
- * `tools/stage_music_engine.py` checks every file against [FILES] and stages it into jniLibs as [jniName].
+ * VAE all on HTP0 (`docs/MUSIC.md` §0b: 30 s in 37 s, 3 min in 2 min 26 s on the S25). Built by the CI branch `ace-ci`.
  *
- * ⚠ The executable runs from `nativeLibraryDir` (the one place an app may exec from); only the Hexagon skels are
- * linked under their real names into [dir], which `ADSP_LIBRARY_PATH` points at, as the VLM engine's are
- * (`libggml-htp-v79.so` is also the DiT engine's and the VLM's name, so each engine keeps its own folder).
+ * ⭐⭐ A DOWNLOAD since 1.6.489 (10 MB of the APK, for people who may never make a song): two archives, [MUSIC] and [FLASH_PACK],
+ * pinned by sha256, on GitHub and mirrored on Hugging Face, made by `tools/pack_music_engine.py`. A model's download brings the
+ * archive it runs on ([withEngine]); someone who has the models from before is asked once, by the usual popup, at the first song.
+ * A build that carries the files in its jniLibs (`pack_music_engine.py --stage`) uses those and downloads nothing ([bundled]).
+ *
+ * ⚠ An app may not exec() a file of its own data folder (targetSdk 29 and up): a downloaded program is started through the
+ * system's linker ([command]), as [com.abrah.nightmare.HexAnima]'s are. A bundled one runs from `nativeLibraryDir`.
+ * ⚠ `libggml-htp-v79.so` is also the DiT engine's and the VLM's name, so each engine keeps its own folder ([dir], [flashDir]),
+ * which `ADSP_LIBRARY_PATH` points at.
  */
 object MusicEngine {
 
@@ -23,7 +34,7 @@ object MusicEngine {
     /** ⭐ The planner LM's executable: lyrics and caption into audio codes, which [MAIN] renders from. */
     const val LM = "ace-lm"
 
-    /** ⭐ YuE2's whole pipeline (yue2.cpp, CI branch `yue-ci`, run in [BUILD]); it shares the ACE skels (same ggml). */
+    /** ⭐ YuE2's whole pipeline (yue2.cpp, run [YUE_BUILD]); it shares the ACE skels (same ggml). */
     const val YUE = "yue-synth"
 
     /** ⭐ P4: a recording into its score (SheetSage2 on MERT-v2), which a YuE2 cover sings ([MusicModel.COVER_FILES]). */
@@ -41,23 +52,33 @@ object MusicEngine {
      * through `_exit` once their output is closed, so exit() never runs the static destructors with the NPU session open (an exit 139
      * after "All done" on v81, TG-017, `docs/MUSIC.md` §0c); host code only again. 013 to 015: matmul, attention and 1D convolution on the
      * INT8 matrix unit, on only with [MusicNode.INT8_ENV] (`docs/MUSIC.md` §13); without it an S25's song is byte for byte the one of run
-     * 51495063877, YuE2's too. Each start on the NPU prints a self-test ([MusicNode.wrongUnit]). `yue-synth` and `yue-transcribe` (covers) from `yue-ci` run
-     * 51491233958 (005 is ace's 011; patch 002 `YUE_PREVIEW_PCM`, 003 the LoRA merge on the CPU, 004 a slip of the beat costs its beat and not the
+     * 51495063877, YuE2's too. Each start on the NPU prints a self-test ([MusicNode.wrongUnit]). `yue-transcribe` (covers) from `yue-ci` run
+     * 51491233958 (`yue-synth` has the same patches and [YUE_BUILD]'s; 005 is ace's 011; patch 002 `YUE_PREVIEW_PCM`, 003 the LoRA merge on the CPU, 004 a slip of the beat costs its beat and not the
      * cover, TG-056; 006 is ace's 012, the `_exit`).
      */
     const val BUILD = "ace-ci-51776487689"
 
     /**
-     * Every file, its exact size and sha256 as CI built it (`tools/stage_music_engine.py` checks them when staging).
-     * ⭐ In the APK the executables are STRIPPED (packaging strips every `lib*.so` but the skels: 28 MB to ~2.5 MB each),
-     * so on the phone they are checked for presence only; the APK's signature vouches for them. The Hexagon skels ship
-     * byte for byte (`keepDebugSymbols`), so their sizes hold on the phone.
+     * ⭐ The run `yue-synth` comes from (the same private line, `yue/`): yue-ci's 001 to 006, 007 (the decoder's upsampling as convs the INT8 unit
+     * has, only with [MusicNode.INT8_ENV]), 008 (`--tokens-only`, the notes alone) and ace's 013 to 015. ⚠ Not in a kept song's key: without a switch
+     * run 51875254837, the same but for 008, sang an S25's song byte for byte as the one before it.
+     * ⭐ 009: a score of its own is not read a second time before the notes. On the processor (the 8s chips) that took 10.7 s of a 10 s song and
+     * now 0.06; the same score, notes and WAV to the byte (S25 as an 8s chip, 2026-12-29, `docs/MUSIC.md` §7a).
+     */
+    const val YUE_BUILD = "ace-ci-52038692320+009"
+
+    /** What [BEFORE]'s `yue-synth` was. */
+    private const val YUE_BUILD_1 = "ace-ci-52038692320"
+
+    /**
+     * Every file, its exact size and sha256: the programs as CI built them and then STRIPPED (28 MB to ~2.5 MB each, the same
+     * programs), the Hexagon skels byte for byte. `tools/pack_music_engine.py` makes and checks them.
      */
     internal val FILES: List<Triple<String, Long, String>> = listOf(
-        Triple(MAIN, 28_333_360L, "d9438a6ca4d4be5ef408b5e7013b1a45a2a935872c5409f6e0a8e049eae8769e"),
-        Triple(LM, 27_540_200L, "823638118f1667a7a42b53c031bd45c60b93af2d20e786faa960b8a5896f1a0a"),
-        Triple(YUE, 27_179_832L, "db2ee07cba235ba5ef1b9c69ea5f714b44b28bfd839ac9f5d4fd06a868604237"),
-        Triple(TRANSCRIBE, 25_572_848L, "1e8e19195ca78acc4955926b3008a6ba905628657988928d337d4d2d42fd1cb6"),
+        Triple(MAIN, 2_486_040L, "0b1b49986ffd8f8d5715a6c964aa53f75d067ebcf1d713801e16a10a92c739a1"),
+        Triple(LM, 2_280_168L, "3bf52fdd7b642d421d1008c02d55b75cdff76816ff4d689b49f16da5cc287723"),
+        Triple(YUE, 2_399_472L, "beedcbdcea33242de0e7e6f51750e2a8edb7cd8c424e1a14c658cb20e9cc257e"),
+        Triple(TRANSCRIBE, 2_202_952L, "5ed4861b41ed3495de22b3b3a9418ec491823c7189a1e563cfc54ce58789259b"),
         Triple("libggml-htp-v73.so", 1_063_496L, "fbad3966e5d719e49c9cdd2066560251e4d13b4554babf5cc60317aab0b3a958"),
         Triple("libggml-htp-v75.so", 1_063_496L, "b0daf0c699093e41faa0ad16f7e191bec1b5f8bea2dcc10547ac2f5850e6b7c7"),
         Triple("libggml-htp-v79.so", 1_088_136L, "c4f254eb37e06b2f7c610ce2abd07dea7f4d6bd7ad3ccf618daba020d11f95e0"),
@@ -77,7 +98,7 @@ object MusicEngine {
     /** ⭐ The CI run Flash's files come from: the version stamp of [flashDir]. */
     const val FLASH_BUILD = "flash-ci-51491687746"
 
-    /** Flash's files, as [FILES]: sizes and sha256 as CI built them; the skels and `libomp.so` ship byte for byte. */
+    /** Flash's files, as [FILES]; `libomp.so` too is byte for byte the NDK's. */
     internal val FLASH_FILES: List<Triple<String, Long, String>> = listOf(
         Triple(FLASH, 5_605_016L, "eade229367e044baf94bd1a482d33d2d0bdd17726718d515a27cb875aae8cc21"),
         Triple("libomp.so", 1_234_864L, "b0b507bb9e89360304272ba335d5fb2f6661f88842c2b3c749474cb7b8acda76"),
@@ -98,97 +119,259 @@ object MusicEngine {
         else -> "libace_" + name.removePrefix("lib")
     }
 
-    /** The executables, run from `nativeLibraryDir`; every other file is a skel linked into [dir]. */
-    private val EXES = FILES.filter { !it.first.startsWith("lib") }
-    private val SKELS = FILES.filter { it.first.startsWith("lib") }
+    private const val RELEASES = "https://github.com/AbrahamPaulJ/nightmare-mobile/releases/download/"
 
-    /** ⭐ Both builds carry it. */
-    val inThisBuild: Boolean get() = true
+    /**
+     * ⭐ One archive of the engines and the folder it lives in. ⚠ A new archive gets a new number: its address is the version stamp,
+     * so a phone with the older one fetches it, and an archive on a release is never replaced.
+     */
+    internal class Pack(
+        val label: String, val url: String, val bytes: Long, val sha256: String,
+        val files: List<Triple<String, Long, String>>,
+        /** The files' version while they are the build's own ([bundled]). */
+        val build: String,
+        private val folder: String, private val stampName: String, private val jni: (String) -> String,
+        /** ⭐ The archive before this one, where a phone that has it goes on with it: its address and its files' sizes ([isNewest], [refresh]). */
+        val before: Pair<String, Map<String, Long>>? = null,
+    ) {
+        val hfUrl: String get() = "https://huggingface.co/AbrahamPJ/nightmare-dit-engine/resolve/main/" + url.substringAfterLast('/')
+        val unpacked: Long = files.sumOf { it.second }
 
-    fun dir(context: Context): File = File(context.filesDir, "music-engine")
+        fun dir(context: Context) = File(context.filesDir, folder)
+        fun stamp(context: Context) = File(dir(context), stampName)
+        fun bundledFile(context: Context, name: String) = File(context.applicationInfo.nativeLibraryDir, jni(name))
 
-    fun exe(context: Context, name: String = MAIN): File = File(
-        context.applicationInfo.nativeLibraryDir, if (name == FLASH) flashJniName(name) else jniName(name),
+        /** ⭐ The file's name in the archive and in [dir]: a program as in jniLibs, every other file its real name. */
+        fun fileName(name: String): String = if (name.startsWith("lib")) name else jni(name)
+        fun file(context: Context, name: String) = File(dir(context), fileName(name))
+        fun isProgram(name: String) = !name.startsWith("lib")
+    }
+
+    /** ⭐ ACE-Step 1.5, YuE2 and YuE2's covers: [FILES]. */
+    internal val MUSIC = Pack(
+        "Music engine", RELEASES + "music-engine-2/music-engine-2.zip", 6_812_057L,
+        "c946c55e8f1c478a99d6466c1c65ada54889ce8121f55c0060d92a45ec276a20",
+        FILES, BUILD, "music-engine", ".music-engine", ::jniName,
+        // ⭐ Archive 1 (1.6.489 to 1.6.491) differs in `yue-synth` alone, and by time alone: no reason to stop anyone's song for a download.
+        before = RELEASES + "music-engine-1/music-engine-1.zip" to FILES.associate { (n, size, _) -> n to if (n == YUE) 2_398_768L else size },
     )
 
+    /**
+     * ⭐ [MAIN] and [LM] once more, built for ARMv8.2 (`-DGGML_CPU_ARM_ARCH=armv8.2-a+dotprod+fp16`, else the same source and patches): for a phone
+     * whose cores lack the int8 matrix instructions ([com.abrah.nightmare.CpuFeatures.hasI8mm]: the 888, a Pixel 6), where the programs of [FILES]
+     * stop with SIGILL (as the DiT engine did, GitHub #147). ⚠ No skels: no NPU these run on has such cores. ⚠ [YUE], [TRANSCRIBE] and [FLASH] have
+     * no such build and never start there ([startsHere]).
+     */
+    internal val V82_FILES: List<Triple<String, Long, String>> = listOf(
+        Triple(MAIN, 2_484_568L, "0a3caae81297d8f5f61b19a4d22b1f677a4fcbe02418c93494dd1f9199e7385d"),
+        Triple(LM, 2_278_696L, "ad024a0534359557c5a278fec98698f4bd2d530da615a155886a086089478729"),
+    )
+
+    /** ⭐ [V82_FILES]: ACE-Step 1.5 alone. */
+    internal val MUSIC_V82 = Pack(
+        "Music engine", RELEASES + "music-engine-2/music-engine-2-v82.zip", 2_157_938L,
+        "3451765850adba1d3110b7e8f6a2d515e0608925e64df194f38adeed340e15c2",
+        V82_FILES, BUILD, "music-engine-v82", ".music-engine", ::jniName,
+    )
+
+    /** ⭐ The archive with [MAIN] and [LM] this phone's cores can run. */
+    internal val music: Pack get() = if (com.abrah.nightmare.CpuFeatures.hasI8mm) MUSIC else MUSIC_V82
+
+    /** ⚠ Whether [name] was built for this phone's cores: a program that was not dies of SIGILL at its first matrix product. */
+    internal fun startsHere(name: String): Boolean = com.abrah.nightmare.CpuFeatures.let { it.hasI8mm || it.runsV82 && V82_FILES.any { f -> f.first == name } }
+
+    /** ⭐ ACE-Music V1 Flash: [FLASH_FILES]. */
+    internal val FLASH_PACK = Pack(
+        "ACE-Music V1 Flash engine", RELEASES + "flash-engine-1/flash-engine-1.zip", 3_576_950L,
+        "4bc8db62b4b014ba2b28eebc9156b873a889299450f4bf85439a4b8245a27aeb",
+        FLASH_FILES, FLASH_BUILD, "flash-engine", ".flash-engine", ::flashJniName,
+    )
+
+    internal fun packOf(name: String): Pack = if (name == FLASH) FLASH_PACK else music
+
+    fun dir(context: Context): File = music.dir(context)
+
     /** ⭐ Flash's folder: its skels and `libomp.so` under their real names (`ADSP_LIBRARY_PATH`, `LD_LIBRARY_PATH`). */
-    fun flashDir(context: Context): File = File(context.filesDir, "flash-engine")
+    fun flashDir(context: Context): File = FLASH_PACK.dir(context)
 
-    private fun flashStamp(context: Context) = File(flashDir(context), ".flash-engine")
+    /**
+     * ⭐ The files of [pack] this build carries itself: none in a build that downloads them. ⚠ It may carry a part of them, for the models it
+     * offers, and then nothing of that pack is downloaded.
+     */
+    private fun carried(context: Context, pack: Pack) = pack.files.filter { pack.bundledFile(context, it.first).length() == it.second }
 
-    private fun flashPresent(context: Context): Boolean =
-        exe(context, FLASH).length() > 0 &&
-            FLASH_FILES.filter { it.first != FLASH }.all { (n, size, _) -> File(flashDir(context), n).length() == size } &&
-            runCatching { flashStamp(context).readText().trim() }.getOrNull() == FLASH_BUILD
+    internal fun bundled(context: Context, pack: Pack): Boolean = carried(context, pack).any { pack.isProgram(it.first) }
 
-    /** ⭐ As [isInstalled], for Flash's engine: its links laid again when missing or dangling. */
-    fun isFlashInstalled(context: Context): Boolean {
-        if (flashPresent(context)) return true
-        runCatching { installFlash(context) }.onFailure { Log.w(TAG, "flash link failed: ${it.message}") }
-        return flashPresent(context)
+    fun exe(context: Context, name: String = MAIN): File = packOf(name).let {
+        if (bundled(context, it)) it.bundledFile(context, name) else it.file(context, name)
     }
 
-    /** Flash's skels and `libomp.so` linked into [flashDir]. ⚠ Blocking, and never a download. */
-    fun installFlash(context: Context) = synchronized(lock) {
-        if (flashPresent(context)) return@synchronized
-        if (exe(context, FLASH).length() <= 0) throw IOException("this build is missing its bundled ${flashJniName(FLASH)}")
-        val dir = flashDir(context).apply { mkdirs() }
-        for ((name, size, _) in FLASH_FILES.filter { it.first != FLASH }) {
-            val dst = File(dir, name)
-            link(File(context.applicationInfo.nativeLibraryDir, flashJniName(name)), dst)
-            if (dst.length() != size) throw IOException("$name: bundled ${dst.length()} bytes, expected $size")
+    /** ⭐ What starts [name]: the program itself where the build carries it, the system's linker with it where it was downloaded. */
+    fun command(context: Context, name: String): List<String> = exe(context, name).let {
+        check(startsHere(name)) { MusicNode.oldCores() }  // ⚠ the last gate: the models it serves are not offered here ([MusicNode.runsOn])
+        if (it.parentFile == packOf(name).dir(context)) listOf(com.abrah.nightmare.HexAnima.LINKER, it.absolutePath) else listOf(it.absolutePath)
+    }
+
+    /**
+     * ⭐ [pack] is on the phone. ⚠ The links an older version of the app laid point at files its update took away: their length is
+     * 0, so they count as missing.
+     */
+    internal fun isInstalled(context: Context, pack: Pack): Boolean {
+        if (!bundled(context, pack)) return isNewest(context, pack) || hasBefore(context, pack)
+        fun linked() = version(context, pack) == pack.build &&
+            carried(context, pack).all { (n, size, _) -> pack.isProgram(n) || pack.file(context, n).length() == size }
+        if (!linked()) runCatching { link(context, pack) }.onFailure { Log.w(TAG, "link failed: ${it.message}") }
+        return linked()
+    }
+
+    /** ⭐ …and it is this version's own archive, or the build's own files. */
+    internal fun isNewest(context: Context, pack: Pack): Boolean =
+        bundled(context, pack) || version(context, pack) == pack.url && pack.files.all { pack.file(context, it.first).length() == it.second }
+
+    /** ⚠ A file may be the new archive's already: [unpack] cut off between two of its renames. Every program runs with every skel of the two. */
+    private fun hasBefore(context: Context, pack: Pack): Boolean = pack.before?.let { (url, sizes) ->
+        version(context, pack) == url && pack.files.all { (n, size, _) -> pack.file(context, n).length().let { it == sizes[n] || it == size } }
+    } == true
+
+    /**
+     * ⭐ The new archive in place of [Pack.before], for the song that gains by it. ⚠ It never stops that song: no network, no space or a host
+     * that is down leaves the old engine as it was, and it plays. False = the old one stays.
+     */
+    internal fun refresh(context: Context, pack: Pack, onProgress: (ModelInstaller.Progress) -> Unit, isCancelled: () -> Boolean = { false }): Boolean {
+        if (isNewest(context, pack)) return true
+        return try {
+            install(context, pack, onProgress, isCancelled)
+            true
+        } catch (e: ModelInstaller.Cancelled) {
+            throw e
+        } catch (e: IOException) {
+            Log.w(TAG, "${pack.label} stays as it is: ${e.message}")
+            false
         }
-        flashStamp(context).writeText(FLASH_BUILD)
     }
 
-    private fun stamp(context: Context) = File(dir(context), ".music-engine")
+    /** ⭐ The build of `yue-synth` on this phone, for the run log. */
+    internal fun yueBuild(context: Context): String = if (isNewest(context, MUSIC)) YUE_BUILD else YUE_BUILD_1
 
-    private fun present(context: Context): Boolean =
-        EXES.all { (n, _, _) -> exe(context, n).length() > 0 } &&
-            SKELS.all { (n, size, _) -> File(dir(context), n).length() == size } &&
-            runCatching { stamp(context).readText().trim() }.getOrNull() == BUILD
+    fun isInstalled(context: Context): Boolean = isInstalled(context, music)
 
-    /** ⭐ A missing or dangling link (an app update moves `nativeLibraryDir`) is laid again here. */
-    fun isInstalled(context: Context): Boolean {
-        if (!inThisBuild) return false
-        if (present(context)) return true
-        runCatching { install(context) }.onFailure { Log.w(TAG, "link failed: ${it.message}") }
-        return present(context)
-    }
+    fun isFlashInstalled(context: Context): Boolean = isInstalled(context, FLASH_PACK)
+
+    private fun version(context: Context, pack: Pack): String? = runCatching { pack.stamp(context).readText().trim() }.getOrNull()
+
+    internal fun sources(pack: Pack, downloadBase: String): List<String> =
+        if (downloadBase != Prefs.HF_ORIGIN) listOf(pack.hfUrl, pack.url) else listOf(pack.url, pack.hfUrl)
 
     private val lock = Any()
 
-    /** The skels linked into [dir]. ⚠ Blocking, and never a download. */
-    fun install(context: Context) = synchronized(lock) {
-        if (!inThisBuild) throw IOException("Music is not in this build")
-        if (present(context)) return@synchronized
-        for ((n, _, _) in EXES) {
-            val exe = exe(context, n)
-            if (exe.length() <= 0) throw IOException("this build is missing its bundled ${exe.name}")
+    /** Fetch, check, unpack. ⚠ Blocking. */
+    internal fun install(context: Context, pack: Pack, onProgress: (ModelInstaller.Progress) -> Unit, isCancelled: () -> Boolean = { false }) = synchronized(lock) {
+        if (isInstalled(context, pack) && isNewest(context, pack)) return@synchronized
+        val zip = File(pack.dir(context).apply { mkdirs() }, "engine.zip.part")
+        ModelInstaller.requireFreeSpace(pack.dir(context), pack.bytes - zip.length() + pack.unpacked)
+        val failures = mutableListOf<Pair<String, IOException>>()
+        for (src in sources(pack, Prefs.downloadBase)) {
+            try {
+                UpscalerCatalog.download(src, zip, pack.bytes, onProgress, isCancelled)
+                onProgress(ModelInstaller.Progress("verifying", 0, 0))
+                check(pack, zip)
+                failures.clear()
+                break
+            } catch (e: ModelInstaller.Cancelled) {
+                throw e
+            } catch (e: IOException) {
+                val host = java.net.URL(Prefs.apply(src)).host
+                Log.w(TAG, "${pack.label} from $host failed: ${e.message}")
+                failures += host to e
+            }
         }
-        val dir = dir(context).apply { mkdirs() }
-        for ((name, size, _) in SKELS) {
-            val dst = File(dir, name)
-            link(File(context.applicationInfo.nativeLibraryDir, jniName(name)), dst)
-            if (dst.length() != size) throw IOException("$name: bundled ${dst.length()} bytes, expected $size")
-        }
-        stamp(context).writeText(BUILD)
+        if (failures.isNotEmpty()) throw ModelInstaller.noSource(pack.label, failures)
+        unpack(context, pack, zip, onProgress, isCancelled)
     }
 
-    /** ⭐ [dst] becomes a link to the bundled [src] (the skels keep their real names for `ADSP_LIBRARY_PATH`). */
-    private fun link(src: File, dst: File) {
-        if (!src.isFile) throw IOException("this build is missing its bundled ${src.name} (stage it: tools/stage_music_engine.py)")
-        dst.parentFile?.mkdirs()
-        val tmp = File(dst.parentFile, dst.name + ".link")
-        tmp.delete()
-        try {
-            android.system.Os.symlink(src.absolutePath, tmp.absolutePath)
-        } catch (e: android.system.ErrnoException) {
-            throw IOException("cannot link ${dst.name}: ${e.message}", e)
+    /** ⭐ An archive pushed by hand (the harness's `music_engine_sideload`), held to the same size and sha256 as a download. */
+    internal fun installFrom(context: Context, pack: Pack, zip: File) = synchronized(lock) {
+        pack.dir(context).mkdirs()
+        val part = File(pack.dir(context), "engine.zip.part")
+        zip.copyTo(part, overwrite = true)
+        check(pack, part)
+        unpack(context, pack, part, {}, { false })
+    }
+
+    /** ⚠ A wrong archive is deleted here: the next try starts over instead of resuming it. */
+    private fun check(pack: Pack, zip: File) {
+        val size = zip.length()
+        val sum = if (size == pack.bytes) SharedFiles.sha256(zip) else ""
+        if (sum == pack.sha256) return
+        zip.delete()
+        throw IOException(if (sum.isEmpty()) "downloaded $size bytes, expected ${pack.bytes}" else "archive sha256 is $sum, expected ${pack.sha256}. The download is corrupt")
+    }
+
+    /**
+     * ⚠ Every file to `.part` first, and only when all are here and whole are they renamed over the old ones: a download that breaks leaves the
+     * engine before it ([Pack.before]) as it was. A rename, because a song being made may have the old file mapped, and a link of an older version
+     * is replaced itself, never written through.
+     */
+    private fun unpack(context: Context, pack: Pack, zip: File, onProgress: (ModelInstaller.Progress) -> Unit, isCancelled: () -> Boolean) {
+        onProgress(ModelInstaller.Progress("extracting", 0, 0))
+        val want = pack.files.associate { (n, size, _) -> pack.fileName(n) to size }
+        val got = mutableSetOf<String>()
+        ZipInputStream(zip.inputStream().buffered(1 shl 16)).use { z ->
+            while (true) {
+                val name = (z.nextEntry ?: break).name
+                val size = want[name] ?: continue
+                if (isCancelled()) throw ModelInstaller.Cancelled()
+                val tmp = File(pack.dir(context), "$name.part")
+                tmp.outputStream().use { out -> z.copyTo(out, 1 shl 16) }
+                if (tmp.length() != size) {
+                    val n = tmp.length()
+                    tmp.delete()
+                    throw IOException("$name: unpacked $n bytes, expected $size")
+                }
+                got += name
+            }
         }
-        if (!tmp.renameTo(dst)) {
+        val missing = want.keys - got
+        if (missing.isNotEmpty()) throw IOException("the engine archive had no ${missing.joinToString()}")
+        for (name in got) Files.move(File(pack.dir(context), "$name.part").toPath(), File(pack.dir(context), name).toPath(), StandardCopyOption.REPLACE_EXISTING)
+        zip.delete()
+        pack.stamp(context).writeText(pack.url)
+        if (pack === MUSIC_V82) MUSIC.dir(context).deleteRecursively()  // engine 1 from before could only crash on these cores
+        Log.i(TAG, "installed ${pack.label} (${pack.unpacked} bytes)")
+    }
+
+    /**
+     * ⭐ A model's download with the engine it runs on in front of it, as one: [modelBytes] is what [model] reports as its total. The
+     * engine first: it is the small part, so what stops it stops nothing that took an hour.
+     */
+    internal fun withEngine(
+        context: Context, pack: Pack, modelBytes: Long, onProgress: (ModelInstaller.Progress) -> Unit, isCancelled: () -> Boolean,
+        model: ((ModelInstaller.Progress) -> Unit) -> Unit,
+    ) {
+        if (isInstalled(context, pack)) return model(onProgress)
+        val all = pack.bytes + modelBytes
+        install(context, pack, { p -> onProgress(if (p.total > 0) p.copy(total = all) else p) }, isCancelled)
+        model { p -> onProgress(if (p.total > 0) p.copy(done = p.done + pack.bytes, total = p.total + pack.bytes) else p) }
+    }
+
+    /** ⭐ A build's own skels (and `libomp.so`) linked into [Pack.dir] under their real names, for `ADSP_LIBRARY_PATH`. */
+    private fun link(context: Context, pack: Pack) = synchronized(lock) {
+        val dir = pack.dir(context).apply { mkdirs() }
+        // A program downloaded by an earlier version of the app is not needed beside the build's own.
+        for ((name, _, _) in pack.files) if (pack.isProgram(name)) pack.file(context, name).delete()
+        for ((name, _, _) in carried(context, pack).filterNot { pack.isProgram(it.first) }) {
+            val tmp = File(dir, "$name.link")
             tmp.delete()
-            throw IOException("cannot place ${dst.name}")
+            try {
+                android.system.Os.symlink(pack.bundledFile(context, name).absolutePath, tmp.absolutePath)
+            } catch (e: android.system.ErrnoException) {
+                throw IOException("cannot link $name: ${e.message}", e)
+            }
+            if (!tmp.renameTo(pack.file(context, name))) {
+                tmp.delete()
+                throw IOException("cannot place $name")
+            }
         }
+        pack.stamp(context).writeText(pack.build)
     }
 }

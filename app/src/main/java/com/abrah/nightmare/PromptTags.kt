@@ -168,6 +168,7 @@ object PromptTags {
                 }
                 // ⚠ "love live! \\(series\\)" is one tag: prose never goes on with an escaped bracket.
                 c in "!?" && behind == '\\' -> false
+                c in "!?" && inShortTag(text, i) -> false
                 c in "!?" -> behind?.isLowerCase() != true || '\n' in text.substring(after, text.indexOf(behind, after))
                 else -> true
             }
@@ -176,6 +177,20 @@ object PromptTags {
         }
         return ends
     }
+
+    /**
+     * ⭐ "Love Live! Sunshine": the piece between commas around [i] is a few words with no full stop, so its "!" is part of a name.
+     * ⚠ Only beside a comma: "A dog!" on a line of its own is a sentence.
+     */
+    private fun inShortTag(text: String, i: Int): Boolean {
+        val from = text.lastIndexOfAny(charArrayOf(',', '\n'), i)
+        val to = text.indexOfAny(charArrayOf(',', '\n'), i).let { if (it < 0) text.length else it }
+        if (text.getOrNull(from) != ',' && text.getOrNull(to) != ',') return false
+        val piece = text.substring(from + 1, to)
+        return '.' !in piece && piece.trim().split(Regex("\\s+")).size <= SHORT_TAG_WORDS
+    }
+
+    private const val SHORT_TAG_WORDS = 4
 
     /** Where the bracket that opens [s] is closed; -1 when it never is. A bracket after a backslash is part of a name. */
     private fun partner(s: String, open: Char, close: Char): Int {
@@ -192,7 +207,8 @@ object PromptTags {
         return -1
     }
 
-    private val NUMBER = Regex("""-?\d+(\.\d+)?""")
+    /** ⚠ `[0-9]`: on Android `\d` is every script's digits, and `toDouble()` throws on "１.３". */
+    internal val NUMBER = Regex("""-?[0-9]+(\.[0-9]+)?""")
 
     /** (bare tag, weight): `(t:1.3)` is 1.3, `((t))` 1.2, `[t]` 0.9, `t` 1.0. ⚠ Counted in tenths, so no step drifts. */
     internal fun parse(content: String): Pair<String, Double> {

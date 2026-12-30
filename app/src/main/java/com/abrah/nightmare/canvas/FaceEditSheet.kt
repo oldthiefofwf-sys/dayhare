@@ -20,7 +20,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Face
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -161,7 +160,7 @@ internal fun FaceEditSheet(
         ) {
             com.abrah.nightmare.ui.SectionHeading(
                 stringResource(R.string.face_edit_title),
-                if (installed) stringResource(R.string.face_edit_hold_hint) else stringResource(R.string.face_edit_not_installed),
+                note = if (installed) stringResource(R.string.face_edit_hold_hint) else stringResource(R.string.face_edit_not_installed),
             )
             // ⭐ Pinch to zoom, double tap in and out, drag to pan once zoomed: the fullscreen viewers' gesture
             // ([viewerZoom]); a tester, Saved #7316: "make the photo zoomable, everything is very small".
@@ -204,7 +203,7 @@ internal fun FaceEditSheet(
                         .background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.45f)),
                     contentAlignment = Alignment.Center,
                 ) {
-                    CircularProgressIndicator(Modifier.size(28.dp), strokeWidth = 3.dp, color = androidx.compose.ui.graphics.Color.White)
+                    com.abrah.nightmare.ui.StudioCircularProgress(Modifier.size(28.dp), strokeWidth = 3.dp, color = androidx.compose.ui.graphics.Color.White)
                 }
             }
             problem?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }

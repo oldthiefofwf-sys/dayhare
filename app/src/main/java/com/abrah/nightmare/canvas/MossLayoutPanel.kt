@@ -21,7 +21,6 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -55,6 +54,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.height
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import com.abrah.nightmare.ui.StudioTextField
 import com.abrah.nightmare.ui.studio
 import com.abrah.nightmare.MossLayout
 import com.abrah.nightmare.R
@@ -88,9 +88,9 @@ internal fun MossLayoutPanel(param: String?, w: Int, h: Int, backdrop: ImageBitm
     )
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         // ⭐ [backdrop] = MOSS Inpaint (GitHub #159): the boxes are drawn on the photo and each one is repainted.
-        Text(
-            stringResource(if (backdrop != null) R.string.layout_note_inpaint else R.string.layout_note),
-            style = NoteTextStyle, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        com.abrah.nightmare.ui.NameWithInfo(
+            stringResource(R.string.layout_tab), stringResource(if (backdrop != null) R.string.layout_note_inpaint else R.string.layout_note),
+            style = MaterialTheme.typography.titleSmall,
         )
         LayoutCanvas(layout, selected, w, h, backdrop, onSelect = { selected = it }, onDone = { commit(it) })
         // ⚠ A FlowRow: on a narrow phone a button moves to a second line whole instead of its label wrapping (the user,
@@ -403,14 +403,12 @@ private fun BoxCard(
                 Icon(Icons.Filled.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error)
             }
         }
-        // ⚠ Once, under the first card: what a card is for, not repeated on every one.
-        if (i == 0) Text(stringResource(R.string.layout_box_hint, i + 1), style = NoteTextStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Chooser(
             stringResource(R.string.layout_kind), null, labels,
             labels[MossLayout.LABELS.indexOf(b.label).coerceAtLeast(0)],
             { picked -> onSelect(); onChange(b.copy(label = MossLayout.LABELS[labels.indexOf(picked).coerceAtLeast(0)])) },
         )
-        OutlinedTextField(
+        StudioTextField(
             value = b.caption,
             onValueChange = { onChange(b.copy(caption = it)) },
             label = { Text(stringResource(R.string.layout_caption)) },
@@ -439,7 +437,7 @@ private fun BoxCard(
             }
         }
         if (b.label == "text") {
-            OutlinedTextField(
+            StudioTextField(
                 value = b.text,
                 onValueChange = { onChange(b.copy(text = it)) },
                 label = { Text(stringResource(R.string.layout_words)) },
@@ -456,7 +454,7 @@ private fun BoxCard(
 private fun PxField(label: String, value: Int, modifier: Modifier, onSet: (Int) -> Unit) {
     var text by remember(value) { mutableStateOf(value.toString()) }
     fun set() { text.trim().toIntOrNull()?.takeIf { it != value && it >= 0 }?.let(onSet) }
-    OutlinedTextField(
+    StudioTextField(
         value = text,
         onValueChange = { text = it.filter(Char::isDigit).take(5) },
         label = { Text(label) },

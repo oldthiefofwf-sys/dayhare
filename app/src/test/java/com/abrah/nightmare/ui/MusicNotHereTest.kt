@@ -16,7 +16,7 @@ import org.junit.Test
  * ⭐ Review round four: an installed ACE-Step 1.5 XL and an imported YuE2 on a chip whose NPU gets songs wrong had a card
  * with no Use and not a word why. YuE2's own card says it there (`music_not_here`: "It does not run on this phone: this
  * chip's NPU gets the sound wrong. ACE-Step 1.5 runs here."). Theirs say the same sentence in the same place, the card's
- * text ([musicDetail]). The rule is [MusicNode.saysNotHere]; a row's [ToolRow.npuWrong] carries it to the card.
+ * status ([musicNote]). The rule is [MusicNode.saysNotHere]; a row's [ToolRow.npuWrong] carries it to the card.
  */
 class MusicNotHereTest {
 
@@ -25,8 +25,17 @@ class MusicNotHereTest {
     /** The 8 Elite: every music model runs on its NPU. */
     private val elite = caps(79, "SM8750")
 
-    /** The 8s Gen 3: its NPU gets songs wrong ([DeviceProbe.Caps.musicNpuWrong]), so XL, YuE2 and Flash do not run there. */
+    /** The 8s Gen 3: its NPU gets songs wrong ([DeviceProbe.Caps.musicNpuWrong]), so XL and Flash do not run there. YuE2 does, in INT8, until that fails. */
     private val gen8s3 = caps(73, "SM8635")
+
+    private fun withoutInt8(block: () -> Unit) {
+        try {
+            DeviceProbe.musicBadForTest(fp16 = false, int8 = true)
+            block()
+        } finally {
+            DeviceProbe.musicBadForTest(fp16 = false, int8 = false)
+        }
+    }
 
     private val phones = listOf(
         elite, gen8s3, caps(73, "SM8735"), caps(75, "SM8650"), caps(73, "SM8550"), caps(69, "SM8450"), caps(81, "SM8850"),
@@ -65,25 +74,43 @@ class MusicNotHereTest {
             val yue = MusicImports.idOf("fine.gguf")
             val ace = MusicImports.idOf("mine.gguf")
             // ⭐ The fault: no Use and not a word why.
-            assertTrue(MusicNode.saysNotHere(yue, gen8s3, installed = true))
-            assertFalse("where YuE2 runs", MusicNode.saysNotHere(yue, elite, installed = true))
+            withoutInt8 { assertTrue(MusicNode.saysNotHere(yue, gen8s3, installed = true)) }
+            for (c in listOf(elite, gen8s3)) assertFalse("where YuE2 runs", MusicNode.saysNotHere(yue, c, installed = true))
             assertFalse("an imported ACE-Step runs there, on the processor", MusicNode.saysNotHere(ace, gen8s3, installed = true))
         } finally {
             MusicImports.kinds = before
         }
     }
 
-    /** ⚠ The control: YuE2's and its covers' cards say it exactly where they did, installed or not. */
+    /** ⚠ YuE2's card says it where neither its 16-bit nor its INT8 route is there, installed or not; its covers' wherever the 16-bit one is wrong. */
     @Test
-    fun yue2SaysItWhereItDidBefore() {
-        for (phone in phones) for (installed in eitherWay) {
-            assertEquals(
+    fun yue2SaysItWhereItHasNoRouteAndItsCoversWhereTheyDid() {
+        fun check() = phones.forEach { phone ->
+            for (installed in eitherWay) assertEquals(
                 "${phone.soc}, installed $installed",
-                !MusicModel.yueRuns(phone.arch, phone.musicNpuWrong),
+                !MusicModel.yueRuns(phone.arch, phone.musicNpuWrong, phone.musicInt8),
                 MusicNode.saysNotHere(MusicNode.YUE, phone, installed),
             )
+            assertEquals("covers on ${phone.soc}", !MusicModel.npuWrong(phone.arch, phone.musicNpuWrong), MusicNode.coversOn(phone))
         }
-        for (installed in eitherWay) assertTrue(MusicNode.saysNotHere(MusicNode.YUE, gen8s3, installed))
+        check()
+        for (installed in eitherWay) assertFalse(MusicNode.saysNotHere(MusicNode.YUE, gen8s3, installed))
+        assertFalse(MusicNode.coversOn(gen8s3))
+        withoutInt8 {
+            check()
+            for (installed in eitherWay) assertTrue(MusicNode.saysNotHere(MusicNode.YUE, gen8s3, installed))
+        }
+    }
+
+    /** Where covers do not run the page has no Cover, but one that a flow brought stays to be cleared. */
+    @Test
+    fun theCoverIsShownWhereItRunsOrIsSet() {
+        fun shows(c: DeviceProbe.Caps, vararg p: Pair<String, String>) = MusicNode.showsCover(mapOf(*p), c)
+        val yue = MusicNode.MODEL to MusicNode.YUE
+        assertTrue(shows(elite, yue))
+        assertFalse(shows(gen8s3, yue))
+        assertTrue(shows(gen8s3, yue, MusicNode.COVER to "content://song"))
+        assertFalse("ACE-Step has none", shows(elite, MusicNode.MODEL to MusicNode.TURBO, MusicNode.COVER to "content://song"))
     }
 
     /** ⚠ The sentence gives one reason, so it is said only where that is the reason: never of a model that runs. */
@@ -116,7 +143,7 @@ class MusicNotHereTest {
 
     /**
      * ⚠ The cards are Compose and the rows are built in the view model: that XL's and an import's card take their text
-     * from [musicDetail] as YuE2's does, and every row its flag from [MusicNode.saysNotHere], is read from the source, as
+     * from [musicNote] as YuE2's does, and every row its flag from [MusicNode.saysNotHere], is read from the source, as
      * `CancelledRunKeepsTest` reads a `finally`.
      */
     @Test
@@ -128,14 +155,13 @@ class MusicNotHereTest {
             assertTrue("$model has a card", use > 0)
             return cards.substring(cards.lastIndexOf("item {", use), use)
         }
-        // ⚠ The control: the card they copy.
-        assertTrue("musicDetail(R.string.music_yue_about, musicYue)" in cardOf("YUE"))
-        assertTrue("XL's card text goes through musicDetail: ${cardOf("XL")}", "musicDetail(R.string.music_xl_about, musicXl)" in cardOf("XL"))
-        assertTrue("Flash's too", "musicDetail(R.string.music_flash_about, musicFlash)" in cardOf("FLASH"))
-        assertTrue(
-            "an import's card text too",
-            "musicDetail(stringResource(R.string.music_import_about, row.kindLabel), row.onCpu, row.npuWrong, row.cpuOnly)" in cards,
-        )
+        // ⭐ One card for all four: it reads the line off its row, and it is on the card, not behind the (i).
+        val one = ui.substringAfter("private fun MusicModelCard(").substringBefore("\n}\n")
+        assertTrue("val note = musicNote(row.onCpu, row.npuWrong, row.cpuOnly)" in one)
+        assertTrue("note = note," in one)
+        for (model in listOf("YUE", "XL", "FLASH")) assertTrue("$model's card is that one", "MusicModelCard(" in cardOf(model))
+        assertTrue("ACE-Step's own", "note = musicNote(music.onCpu, music.npuWrong, music.cpuOnly)" in cards)
+        assertTrue("an import's", "note = musicNote(row.onCpu, row.npuWrong, row.cpuOnly)" in cards)
 
         val vm = File("src/main/java/com/abrah/nightmare/HarnessViewModel.kt").readText().replace("\r\n", "\n")
         fun body(name: String): String {
@@ -148,7 +174,8 @@ class MusicNotHereTest {
         assertTrue("XL's row", "$says$node.XL, DeviceProbe.caps(), ok)" in body("refreshMusicXl"))
         assertTrue("Flash's row", "$says$node.FLASH, DeviceProbe.caps(), ok)" in body("refreshMusicFlash"))
         assertTrue("YuE2's row", "$says$node.YUE, DeviceProbe.caps(), ok)" in body("refreshMusicYue"))
-        assertTrue("the covers' row", "$says$node.YUE, DeviceProbe.caps(), ok)" in body("refreshMusicCover"))
+        // ⭐ On cores without the int8 matrix instructions the processor is why, so the NPU is not blamed ([MusicNode.saysNotHere] does the same for the others).
+        assertTrue("the covers' row", "npuWrong = CpuFeatures.hasI8mm && !$node.coversOn(DeviceProbe.caps())" in body("refreshMusicCover"))
         assertTrue("an import's row", "${says}mi.idOf(name), DeviceProbe.caps(), installed = true)" in body("refreshMusicImports"))
     }
 }

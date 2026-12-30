@@ -14,7 +14,7 @@ internal object ComfyHints {
     private fun core(why: String, instead: String) = Hint(why, instead)
 
     private const val VIDEO = "makes video or sound another way than the models here do"
-    private const val VIDEO_INSTEAD = "Wan22ImageToVideoLatent, WanImageToVideo or MiniMaxH3ImageToVideo with a KSampler, CreateVideo and SaveVideo; for a song TextEncodeAceStepAudio1.5, EmptyAceStep1.5LatentAudio and SaveAudioAdvanced"
+    private const val VIDEO_INSTEAD = "Wan22ImageToVideoLatent, WanImageToVideo or MiniMaxH3ImageToVideo with a KSampler, CreateVideo and SaveVideo; for a song TextEncodeAceStepAudio1.5, EmptyAceStep1.5LatentAudio and SaveAudioAdvanced, or TextEncodeAceMusicFlash with ACE-Music V1 Flash"
 
     private val KNOWN: Map<String, Hint> = buildMap {
         // Loaders of the packs.
@@ -72,6 +72,9 @@ internal object ComfyHints {
         for (n in listOf("SaveLatent", "LoadLatent")) put(n, core("keeps a latent as a file, which the engine cannot give out", "SaveImage and LoadImage"))
         for (n in listOf("EmptyHiDreamO1LatentImage", "EmptyQwenImageLayeredLatentImage", "EmptyChromaRadianceLatentImage", "StableCascade_EmptyLatentImage", "EmptyHunyuanImageLatent", "SDXLEmptyLatentSizePicker+", "CR SDXL Aspect Ratio", "CR Aspect Ratio")) put(n, core("makes an empty latent of a kind that is not needed here", "EmptyLatentImage with width and height"))
         for (n in listOf("EmptyWanLatentVideo", "EmptyLTXVLatentVideo", "HunyuanImageToVideo", "EmptyAceStepLatentAudio", "TextEncodeAceStepAudio", "LoadAudio")) put(n, core(VIDEO, VIDEO_INSTEAD))
+        for (n in listOf("YuE2EncodeAceMusicFlashAudioCodes", "EmptyYuE2LatentAudio", "SheetSage2AudioToABC", "AudioEncoderLoader"))
+            put(n, core("is a part of YuE2's covers, which only the app's own Music node runs here", "TextEncodeAceMusicFlash for a song of its own; for a cover the app's Music flow, with YuE2 as its Model"))
+        put("ReferenceTimbreAudio", core("sings in the voice of a recording, which the engine does not do", DROP))
         for (n in listOf("SaveWEBM", "SaveAnimatedWEBP", "SaveAnimatedPNG")) put(n, core("saves a clip in a format the phone does not write", "CreateVideo and SaveVideo: an MP4"))
         put("VHS_VideoCombine", custom("CreateVideo and SaveVideo"))
         for (n in listOf("VHS_LoadVideo", "VHS_LoadVideoPath")) put(n, custom("LoadVideo and GetVideoComponents"))

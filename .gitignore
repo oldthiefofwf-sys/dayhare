@@ -127,6 +127,8 @@ icon-source.png
 /icon.png
 /tools/build_icon.py
 /media/
+/docs/icon.png
+/docs/media/
 
 # ⚠ The raw screen captures. `media/workflows.png` is the committed one; the
 # video it was cut from is three times the size for no benefit in a README.

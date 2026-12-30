@@ -28,7 +28,7 @@ theme. The colours of node types and model families stay the same whatever you p
 reads the same on every phone.
 
 **Material 3 style**, under the colours, switches the whole app to Google's Material Design 3 look: rounder
-buttons, the phone's own typeface and, on Android 12 and up, the colours of your wallpaper.
+buttons, livelier progress bars, the phone's own typeface and, on Android 12 and up, the colours of your wallpaper. Off by default.
 
 ### Views
 
@@ -123,8 +123,8 @@ each one, and the choice holds wherever you upscale: Results, the canvas, the ou
 **Upscale** card, Hires fix and Enlarge.
 
 - **Realistic upscaler**: the built-in 4x UltraSharp V2 Lite (default), **Remacri 4x**,
-  **UltraSharp 4x** (the full model), or an upscaler you imported.
-- **Anime upscaler**: the built-in RealESRGAN x4plus anime 6B (default), **UltraSharp 4x**, or an
+  **UltraSharp 4x** (the full model), **Winky 4x**, **Kandinsky 4x**, or an upscaler you imported.
+- **Anime upscaler**: the built-in RealESRGAN x4plus anime 6B (default), **UltraSharp 4x**, **Kandinsky 4x**, or an
   upscaler you imported.
 
 The same choice is one tap away in any upscale window: the arrow joined to each button's right side
@@ -242,7 +242,6 @@ at 1024 x 1024 takes about 4 minutes this way, slower than its NPU.
 | switch | default | what it does |
 |---|---|---|
 | **Use the GPU for DiT models** | off | FLUX.2 Klein 4B and NitroFusion 2 render on the GPU. On the 8s Gen 4, 8s Gen 3 and 7 Gen 4 it is on by default, but Klein 4B uses the NPU there unless you pick the GPU under **⋮ → Run on**. A second engine (23 MB) and the Q4_0 model download the first time. Turned off again, the NPU runs that Q4_0 as it is, with nothing to download or repair. For the NPU's own faster build, delete the model and download it again with the switch off. Both engines stay on the phone, so switching back and forth downloads nothing after the first time. A Klein edit with reference pictures still runs on the NPU, where the GPU ran out of memory at 1024x1024 |
-| **Fast decoder** | on | Turns the finished picture into pixels with a tiny decoder (taef2, taef1, taew2_1) in under 30 seconds at 1024 x 1024. For models on the GPU, and Z-Image and Anima on the 8s Gen 3, 8s Gen 4 and 7 Gen 4. Off uses the full decoder, which takes minutes there |
 
 ### Keep rendering in the background
 

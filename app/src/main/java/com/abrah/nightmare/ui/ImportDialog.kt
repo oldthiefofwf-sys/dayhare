@@ -19,7 +19,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -73,18 +72,13 @@ fun ImportDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(stringResource(R.string.import_body), style = MaterialTheme.typography.bodyMedium)
-                for (res in listOf(R.string.import_kind_file, R.string.import_kind_lora, R.string.import_kind_zip, R.string.import_kind_upscaler, R.string.import_kind_music)) {
-                    Row(verticalAlignment = Alignment.Top) {
-                        Text("•", color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(end = 8.dp))
-                        Text(stringResource(res), style = NoteTextStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
+                ImportKinds()
                 if (onFindOnline != null) {
                     StudioOutlinedButton(onClick = onFindOnline, modifier = Modifier.fillMaxWidth()) {
                         Text(stringResource(R.string.import_find_online))
                     }
                 }
-                OutlinedTextField(
+                StudioTextField(
                     value = name,
                     onValueChange = { name = it },
                     singleLine = true,
@@ -106,6 +100,18 @@ fun ImportDialog(
         confirmButton = { StudioButton(onClick = { onChoose(trimmed) }, enabled = ok) { Text(stringResource(R.string.import_choose_file)) } },
         dismissButton = { StudioOutlinedButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
     )
+}
+
+/** ⭐ What can be imported, one line each. ⚠ Apart from the window, for its test: any text field in a dialog under our theme keeps Robolectric from settling (2026-12-28). */
+@Composable
+internal fun ImportKinds() = Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    for ((res, more) in listOf(
+        R.string.import_kind_file_short to R.string.import_kind_file, R.string.import_kind_lora to null, R.string.import_kind_zip_short to R.string.import_kind_zip,
+        R.string.import_kind_upscaler_short to R.string.import_kind_upscaler, R.string.import_kind_music_short to R.string.import_kind_music,
+    )) Row(verticalAlignment = Alignment.CenterVertically) {
+        Text("•", color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(end = 8.dp))
+        if (more == null) Text(stringResource(res), style = NoteTextStyle) else NameWithInfo(stringResource(res), stringResource(more), style = NoteTextStyle, column = true)
+    }
 }
 
 /** ⭐ The DiT families a checkpoint file can be imported as ([com.abrah.nightmare.CustomModels.DitVariant]). */

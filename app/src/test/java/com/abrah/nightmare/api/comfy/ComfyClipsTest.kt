@@ -29,7 +29,7 @@ class ComfyClipsTest {
     private val phone = FakePhone(
         ModelCatalog.video + ModelCatalog.byId("krea2_turbo")!! + ModelCatalog.byId("z_image_turbo")!!,
         loraFiles = mapOf("wan.safetensors" to LoraLibrary.Base.WAN, "song.safetensors" to LoraLibrary.Base.ACE),
-    ).apply { songs = listOf(ComfySong(MusicNode.TURBO, "acestep15_turbo", "ACE-Step 1.5", true)) }
+    ).apply { songs = listOf(ComfySong(MusicNode.TURBO, "acestep15_turbo", "ACE-Step 1.5", true), FakePhone.FLASH) }
 
     @Before fun open() { root = Files.createTempDirectory("comfy").toFile(); files = ComfyFiles(root) }
     @After fun close() { root.deleteRecursively() }
@@ -156,6 +156,89 @@ class ComfyClipsTest {
         assertEquals(listOf(LoraUse("song.safetensors", 0.5)), phone.sung.last().loras)
     }
 
+    /** ComfyUI's template for ACE-Music V1 Flash without its loose texts. [prompt] is what the node that writes the song says, [k] what KSampler says. */
+    private fun flash(prompt: Array<Pair<String, Any>> = emptyArray(), k: Array<Pair<String, Any>> = emptyArray(), vararg more: Pair<String, JSONObject>) = flow(
+        "u" to n("CheckpointLoaderSimple", "ckpt_name" to "ace_music_v1_flash_int8_convrot.safetensors"),
+        "p" to n(ComfyClips.FLASH_PROMPT, "clip" to at("u", 1), "caption" to "anime rock, 172 BPM", "lyrics" to "[Verse]\nhello", "duration" to 60, "seed" to 42, "use_abc" to false, *prompt),
+        "l" to n(ComfyClips.FLASH_LATENT, "seconds" to at("p", 1), "batch_size" to 1), "q" to n("ConditioningZeroOut", "conditioning" to at("p")),
+        "k" to sampler(more = arrayOf("seed" to 42, "steps" to 15, "sampler_name" to "ab3", *k)), "e" to n("VAEDecodeAudio", "samples" to at("k"), "vae" to at("u", 2)),
+        "s" to n("SaveAudioAdvanced", "audio" to at("e"), "filename_prefix" to "audio/ace_music_flash", "format" to "mp3", "format.quality" to "V0"), *more,
+    )
+    private fun score(vararg more: Pair<String, Any>) = "a" to n(ComfyClips.FLASH_SCORE, "clip" to at("u", 1), "caption" to "anime rock, 172 BPM", "lyrics" to "[Verse]\nhello", "duration" to 60, "seed" to 42, *more)
+    private val abc = arrayOf<Pair<String, Any>>("abc" to at("a"), "plan_mode" to "use supplied plan", "plan_mode.plan" to at("a", 1))
+
+    @Test fun flashIsASongOfItsOwnNodes() {
+        val notes = run(flash())
+        val j = phone.sung.single()
+        assertEquals(listOf(MusicNode.FLASH, "anime rock, 172 BPM", "[Verse]\nhello", "ab3"), listOf(j.song.id, j.style, j.lyrics, j.sampler))
+        assertEquals("one seed said in both places is that seed", listOf(60, 15, 42), listOf(j.seconds, j.steps, j.seed))
+        assertTrue(j.mp3 && !j.score && j.loras.isEmpty())
+        assertEquals("the file's name is all there is to say: $notes", 1, notes.size)
+        assertTrue(shown.getValue("s").getJSONArray("audio").getJSONObject(0).getString("filename").endsWith(".m4a"))
+        run(flash(k = arrayOf("sampler_name" to "euler")))
+        assertEquals("euler", phone.sung.last().sampler)
+        // The sampler it had first.
+        run(flow("u" to n("CheckpointLoaderSimple", "ckpt_name" to "ace_music_v1_flash"), "p" to n(ComfyClips.FLASH_PROMPT, "clip" to at("u", 1), "caption" to "jazz", "lyrics" to "", "duration" to 45, "seed" to 3),
+            "k" to n("SampleAceMusicFlash", "model" to at("u"), "conditioning" to at("p"), "seed" to 3, "sampler" to "euler", "steps" to 10), "e" to n("VAEDecodeAudio", "samples" to at("k"), "vae" to at("u", 2)), "s" to n("PreviewAudio", "audio" to at("e"))))
+        assertEquals(listOf(45, 10, 3, "euler", ""), phone.sung.last().let { listOf(it.seconds, it.steps, it.seed, it.sampler, it.lyrics) })
+    }
+
+    /** ⭐ The engine has the score written and sung in one run: the node that writes it in ComfyUI asks for that, and so does the switch. */
+    @Test fun flashWritesAScoreFirstWhenOneIsWired() {
+        run(flash(abc, more = arrayOf(score())))
+        assertTrue(phone.sung.last().let { it.score && it.seed == 42 })
+        run(flash(arrayOf("use_abc" to true)))
+        assertTrue(phone.sung.last().score)
+        assertTrue("a preview of it says why there is nothing to see", run(flash(abc, more = arrayOf(score(), "t" to n("PreviewAny", "source" to at("a"))))).none { "abc" in it })
+        assertTrue(shown.getValue("t").getJSONArray("text").getString(0).let { "engine" in it || it == "STRING" })
+        assertTrue(run(flash(abc, more = arrayOf(score("lyrics" to "[Verse]\nbye")))).any { "of this node" in it })
+    }
+
+    /** ⭐ Any seed changed is another song, and the same seeds are the same one. */
+    @Test fun everySeedOfAFlashSongCounts() {
+        fun seed(prompt: Int, sampler: Int, abcs: Int) = run(flash(abc + ("seed" to prompt), arrayOf("seed" to sampler), score("seed" to abcs))).let { phone.sung.last().seed }
+        val all = listOf(seed(1, 1, 1), seed(1, 2, 1), seed(2, 1, 1), seed(1, 1, 2), seed(2, 1, 2))
+        assertEquals(1, all[0])
+        assertEquals("$all", all.size, all.toSet().size)
+        assertEquals(all[1], seed(1, 2, 1))
+    }
+
+    @Test fun flashSaysWhatItDoesNotDo() {
+        val own = flash(arrayOf("abc" to "X:1\nK:C\nCDEF"))
+        refused(own).let { assertEquals("p" to "abc", it.node to it.input); assertTrue(it.instead!!.contains(ComfyClips.FLASH_SCORE)) }
+        refused(flash(arrayOf("plan_mode" to "use supplied plan", "plan_mode.plan" to "bpm: 84"))).let { assertEquals("p" to "plan_mode.plan", it.node to it.input) }
+        refused(flash(arrayOf("caption" to " "))).let { assertEquals("caption", it.input) }
+        refused(flash(arrayOf("lyrics" to "la ".repeat(1400)))).let { assertEquals("lyrics", it.input); assertTrue("4070" in it.message) }
+        assertTrue(run(flash(arrayOf("music_temperature" to 1, "abc_top_k" to 30, "plan_mode" to "generate", "plan_mode.plan_top_p" to 0.9, "loop_depth" to 2))).none { "not read here" in it })
+        run(flash(arrayOf("music_temperature" to 0.8, "loop_depth" to 3))).single { "not read here" in it }.let { assertTrue(it, "music_temperature, loop_depth" in it) }
+        assertEquals(180, run(flash(arrayOf("duration" to 600))).let { n -> assertTrue("$n", n.any { "180 s, not 600" in it }); phone.sung.last().seconds })
+        assertTrue(run(flash(more = arrayOf("l" to n(ComfyClips.FLASH_LATENT, "seconds" to 30, "batch_size" to 1)))).any { "not the latent's 30" in it })
+        assertEquals("the words' length is the song's", 60, phone.sung.last().seconds)
+        assertTrue(run(flash(k = arrayOf("sampler_name" to "res_multistep", "cfg" to 4))).let { n -> n.any { "ab3 or euler" in it } && n.any { "cfg 1.0" in it } })
+        refused(flash(more = arrayOf("r" to n("LoraLoaderModelOnly", "model" to at("u"), "lora_name" to "song.safetensors", "strength_model" to 1), "k" to sampler("r")))).let { assertTrue(it.message, "LoRA" in it.message) }
+    }
+
+    /** ⚠ Its text encoder and VAE are nobody else's, nor anybody else's its. */
+    @Test fun flashsPartsGoWithFlashAlone() {
+        val pair = arrayOf("t2" to n("DualCLIPLoader", "clip_name1" to "qwen_0.6b_ace15.safetensors", "clip_name2" to "qwen_1.7b_ace15.safetensors", "type" to "ace"), "v2" to n("VAELoader", "vae_name" to "ace_1.5_vae.safetensors"))
+        refused(flash(arrayOf("clip" to at("t2")), more = pair)).let { assertEquals("p" to "clip", it.node to it.input) }
+        refused(flash(more = arrayOf(*pair, "e" to n("VAEDecodeAudio", "samples" to at("k"), "vae" to at("v2"))))).let { assertEquals("e", it.node); assertTrue(it.instead!!.contains("CheckpointLoaderSimple")) }
+        val c = "c" to n("CheckpointLoaderSimple", "ckpt_name" to "ace_music_v1_flash")
+        refused(song(arrayOf(c), "u", "clip" to at("c", 1))).let { assertEquals("p" to "clip", it.node to it.input); assertTrue(it.instead!!.contains(ComfyClips.FLASH_PROMPT)) }
+        refused(song(arrayOf(c, "p" to n("CLIPTextEncode", "text" to "pop", "clip" to at("c", 1))))).let { assertEquals("k" to "positive", it.node to it.input) }
+        refused(song(arrayOf(c, "e" to n("VAEDecodeAudio", "samples" to at("k"), "vae" to at("c", 2))))).let { assertEquals("e", it.node) }
+        refused(song(arrayOf(c, "k" to sampler("c")))).let { assertEquals("ACE-Step's words on Flash", "k" to "positive", it.node to it.input) }
+        // A picture model with either of them, and Flash as a picture model.
+        val still = arrayOf("u" to n("UNETLoader", "unet_name" to "krea2_turbo"), "l" to n("EmptyLatentImage", "width" to 1024, "height" to 1024, "batch_size" to 1), "q" to n("ConditioningZeroOut", "conditioning" to at("p")), "k" to sampler(),
+            "s" to n("SaveImage", "images" to at("d"), "filename_prefix" to "x"))
+        val own = "t" to n("CLIPLoader", "clip_name" to "Qwen_Qwen3-VL-4B-Instruct-Q4_0.gguf", "type" to "krea2")
+        assertTrue(refused(flow(c, *still, "p" to n("CLIPTextEncode", "text" to "a", "clip" to at("c", 1)), "d" to n("VAEDecode", "samples" to at("k"), "vae" to at("c", 2)))).message.contains("ACE-Music"))
+        assertTrue(refused(flow(c, own, *still, "p" to n("CLIPTextEncode", "text" to "a", "clip" to at("t")), "d" to n("VAEDecode", "samples" to at("k"), "vae" to at("c", 2)))).message.contains("VAE of ACE-Music"))
+        refused(flash(more = arrayOf("l" to n("EmptyLatentImage", "width" to 1024, "height" to 1024, "batch_size" to 1)))).let { assertEquals("latent_image", it.input); assertEquals(ComfyClips.FLASH_LATENT, it.instead) }
+        refused(flow("u" to n("UNETLoader", "unet_name" to "ace_music_v1_flash"), "s" to n("PreviewAny", "source" to at("u")))).let { assertEquals("Load Checkpoint loads it, as in ComfyUI", "unet_name", it.input) }
+        assertTrue(phone.sung.isEmpty() && phone.jobs.isEmpty())
+    }
+
     /** ⚠ ComfyUI has one type for a picture and a clip's frames, one for every latent: what does not go together has to be said, by the node where it is. */
     @Test fun whatDoesNotGoTogetherIsRefusedBeforeAnythingRuns() {
         val loaders = arrayOf("u" to n("UNETLoader", "unet_name" to "krea2_turbo"), "t" to n("CLIPLoader", "clip_name" to "Qwen_Qwen3-VL-4B-Instruct-Q4_0.gguf", "type" to "krea2"), "v" to n("VAELoader", "vae_name" to "wan_2.1_vae.safetensors"),
@@ -181,7 +264,7 @@ class ComfyClipsTest {
     @Test fun theAppsNodesKnowEveryKnob() {
         val p = Pix(8, 8, IntArray(64) { -1 })
         val film = ClipFile("/v.mp4", 480, 832, 72, 24.0, true)
-        val unseen = setOf("x", "y", "w", "h", "keep_audio", MusicNode.LANGUAGE, MusicNode.MODEL, SdSampler.LORAS)
+        val unseen = setOf("x", "y", "w", "h", "keep_audio", MusicNode.LANGUAGE, MusicNode.FLASH_SCORE, MusicNode.FLASH_SAMPLER, MusicNode.MODEL, SdSampler.LORAS)
         fun check(g: Graph, what: String) {
             for (n in g.nodes) {
                 val t = NODE_TYPES.getValue(n.type)
@@ -199,6 +282,7 @@ class ComfyClipsTest {
             return ClipJob(s, "a", "b", emptyList(), 832, 480, frames, seconds, 7, p.takeIf { s.id != ModelCatalog.MINIMAX_H3_REF.id && s.id != ModelCatalog.WAN21_NSFW13.id }, p.takeIf { s.id == ModelCatalog.MINIMAX_H3_REF.id }, film.takeIf { fun_ })
         }
         for (s in ModelCatalog.video) check(ComfyClips.graph(job(s)) { id, _ -> "/$id.png" }, s.id)
-        check(ComfyClips.graph(SongJob(phone.songs.single(), listOf(LoraUse("a", 1.0)), "pop", "la", 30, 96, "E minor", "en", true, 8, 7, true)), "song")
+        check(ComfyClips.graph(SongJob(phone.songs.first(), listOf(LoraUse("a", 1.0)), "pop", "la", 30, 96, "E minor", "en", true, 8, 7, true)), "song")
+        check(ComfyClips.graph(SongJob(FakePhone.FLASH, emptyList(), "pop", "la", 30, 0, "", "", true, 15, 7, true, score = true, sampler = "euler")), "Flash's song")
     }
 }

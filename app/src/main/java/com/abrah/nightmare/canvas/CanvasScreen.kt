@@ -98,7 +98,6 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.foundation.layout.width
-import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.ime
@@ -224,6 +223,7 @@ fun CanvasScreen(
     suggestedName: String = "",
     /** ⭐ Installed checkpoints as `id to label`, for a sampler's own picker. */
     installedModels: List<CheckpointChoice> = emptyList(),
+    /** ⭐ A change of mode that would replace steps or CFG set by hand, waiting for the person ([com.abrah.nightmare.ui.ModeAsk]); true = replace, false = keep, null = neither. */
     onSetModel: (String, String) -> Unit = { _, _ -> },
     /** ⭐ Backend relaunches this graph will cost, said before Run. */
     plannedLoads: Int = 0,
@@ -359,7 +359,7 @@ fun CanvasScreen(
     /** ⭐⭐ The prompt enhancer (`docs/FLORENCE.md` §7): Qwen3-VL rewrites the prompt; done(null) when it could not. */
     onEnhance: ((node: String, param: String, seed: Int, done: (String?) -> Unit) -> Unit)? = null,
     /** ⭐ TG-009: the shipped prompt model's download popup, from the Enhance and Describe dialogs' link. */
-    onGetPromptModel: (() -> Unit)? = null,
+    onGetPromptModel: ((forEnhance: Boolean) -> Unit)? = null,
     /**
      * ⭐⭐ Describe a picture into words for the prompt (`docs/FLORENCE.md`) —
      * `HarnessViewModel.describePicture`: a canvas image id or a photo URI and a
@@ -831,7 +831,6 @@ fun CanvasScreen(
     pendingSwap?.let { swap ->
         ModelSwapDialog(swap, onConfirmSwap, onCancelSwap)
     }
-
     // ⭐ Fullscreen. A 190-unit node preview is a thumbnail; this is where a
     // person actually looks at what they made.
     //
@@ -845,10 +844,7 @@ fun CanvasScreen(
     // which is ambiguous whenever two nodes hold the same picture (see
     // [CanvasState.viewingNode]). The fallback covers a viewer opened from
     // somewhere that has no node, and nothing else.
-    val viewedNode = state.viewingNode
-        ?: state.viewing?.let { id ->
-            state.previews.entries.firstOrNull { it.value.first == id }?.key
-        }
+    val viewedNode = state.viewedNode
     val viewedType = viewedNode?.let { state.workflow.graph.byId[it] }?.type
     val viewedIsPhoto = com.abrah.nightmare.picksPicture(viewedType)
     /**
@@ -1048,6 +1044,9 @@ fun CanvasScreen(
                         if (next != id) onEdit { st -> st.copy(viewing = next) }
                     }
                 },
+                // ⭐ An Output's looks: the edges step through them as the arrows under its frame do. ⚠ Never beside [pages]: only the
+                // retired `image.upscale` still has a pair.
+                looks = viewedNode?.takeIf { n -> state.previews[n]?.first == id }?.let { n -> postLooks?.let { looksNav(it, n, imageFor) } },
                 // The before/after line of the inspector, on the output's own picture only (a tester, Saved #9529).
                 compare = viewedNode
                     ?.takeIf { n -> state.previews[n]?.first.let { it != null && (it == id || it in viewedPages) } }
@@ -1411,7 +1410,6 @@ private fun RunBar(
         val addNode: @Composable () -> Unit = {
             StudioOutlinedButton(
                 onClick = onAdd,
-                shape = RoundedCornerShape(12.dp),
                 // ⚠ 14 rather than M3's 24: the label is two characters and a word.
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
             ) {
@@ -1498,6 +1496,7 @@ private fun RunBar(
                 busy = busy, onRun = onRun, onCancelRun = onCancelRun,
                 modifier = if (sideways) Modifier.padding(horizontal = 8.dp).defaultMinSize(minWidth = RUN_WIDTH)
                 else Modifier.weight(1f),
+                wraps = sideways,
             )
             // ⭐ The seed locks and RAM, between Run and the locks. ⚠ The ONE [SeedChipRow]: it wraps inside its share.
             if (sideways) Box(Modifier.weight(1f).padding(end = 8.dp)) {
@@ -1686,7 +1685,6 @@ private fun SelectionBar(
         if (count < total) {
             StudioOutlinedButton(
                 onClick = onSelectAll,
-                shape = RoundedCornerShape(12.dp),
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
             ) { Text(stringResource(R.string.all), fontSize = 12.sp) }
         }
@@ -1722,6 +1720,30 @@ private fun SelectionBar(
     }
 }
 
+/** Cancel, as [RunButton] draws it alone or beside Finish now. */
+@Composable
+private fun CancelRunButton(onCancelRun: () -> Unit, modifier: Modifier) {
+    StudioButton(
+        onClick = onCancelRun,
+        // ⚠ The SAME width as Run — it replaces it in place, and a
+        // button that resizes as it changes job makes the bar jump
+        // mid-render.
+        modifier = modifier,
+        colors = ButtonDefaults.buttonColors(
+            containerColor = MaterialTheme.colorScheme.errorContainer,
+            contentColor = MaterialTheme.colorScheme.onErrorContainer,
+        ),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+    ) {
+        Text(
+            stringResource(R.string.cancel_run),
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            softWrap = false,
+        )
+    }
+}
+
 /**
  * ⭐⭐⭐ **Run, becoming Cancel while a render is in flight** — THE one drawing
  * of it. The canvas bar and the node sheet's pinned bar both call this (the
@@ -1734,34 +1756,31 @@ internal fun RunButton(
     onRun: () -> Unit,
     onCancelRun: (() -> Unit)?,
     modifier: Modifier = Modifier,
+    /** Its width is its own (the sideways bar), so the two buttons of a DiT's run do not share a given one. */
+    wraps: Boolean = false,
 ) {
     val runModifier = modifier
-    if (busy && onCancelRun != null) {
-        StudioButton(
-            onClick = onCancelRun,
-            shape = RoundedCornerShape(12.dp),
-            // ⚠ The SAME width as Run — it replaces it in place, and a
-            // button that resizes as it changes job makes the bar jump
-            // mid-render.
-            modifier = runModifier,
-            colors = ButtonDefaults.buttonColors(
-                containerColor = MaterialTheme.colorScheme.errorContainer,
-                contentColor = MaterialTheme.colorScheme.onErrorContainer,
-            ),
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-        ) {
-            Text(
-                stringResource(R.string.cancel_run),
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                softWrap = false,
-            )
+    // ⭐ TG-078: [FinishNow] beside Cancel, while the engine that is drawing can. Cancel first, as in every row (docs/UI.md).
+    if (busy && onCancelRun != null && com.abrah.nightmare.FinishNow.shown) {
+        val scope = androidx.compose.runtime.rememberCoroutineScope()
+        Row(modifier, horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            val each = if (wraps) Modifier else Modifier.weight(1f)
+            CancelRunButton(onCancelRun, each)
+            StudioButton(
+                onClick = { scope.launch { com.abrah.nightmare.FinishNow.ask() } },
+                enabled = com.abrah.nightmare.FinishNow.enabled,
+                modifier = each,
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+            ) {
+                Text(stringResource(R.string.finish_now), fontWeight = FontWeight.Medium, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+            }
         }
+    } else if (busy && onCancelRun != null) {
+        CancelRunButton(onCancelRun, runModifier)
     } else {
         StudioButton(
             onClick = onRun,
             enabled = !busy,
-            shape = RoundedCornerShape(12.dp),
             // ⭐⭐ **About 60% wider than it wraps to** — the user's call,
             // 2026-09-22. It is the button pressed on every single
             // render and it was the smallest thing on the bar.

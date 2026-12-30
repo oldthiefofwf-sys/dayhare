@@ -103,19 +103,103 @@ internal object ComfyClipNodes {
             listOf(out("CONDITIONING")),
             about = "ACE-Step 1.5: the style, the words, the tempo and the key. generate_audio_codes false leaves the planner out: faster, and less true to the words.",
         ) {
+            clip().song?.let { fail("clip", "that is the text encoder of ${it.label}, and this node writes for ACE-Step 1.5", ComfyClips.FLASH_PROMPT) }
             if (str("timesignature") != "4") note("the engine plans the time signature itself: ${str("timesignature")} has no effect; say it in tags (\"waltz\", \"6/8\")", "timesignature")
             if (float("cfg_scale") != 2.0 || abs(float("temperature") - 0.85) > 1e-6 || abs(float("top_p") - 0.9) > 1e-6 || int("top_k") != 0 || float("min_p") != 0.0) note("the planner runs with its own settings: cfg_scale, temperature, top_p, top_k and min_p have no effect", "cfg_scale")
             val bpm = int("bpm")
             if (bpm < com.abrah.nightmare.music.MusicNode.BPM_MIN) note("bpm $bpm is brought to ${com.abrah.nightmare.music.MusicNode.BPM_MIN}, the slowest there is", "bpm")
             listOf(CondV(str("tags"), clip(), song = SongWords(str("lyrics"), maxOf(bpm, com.abrah.nightmare.music.MusicNode.BPM_MIN), MusicAudio.keyOf(str("keyscale")), str("language").takeIf { it != "unknown" }.orEmpty(), bool("generate_audio_codes"))))
         },
+        // ⭐⭐ ACE-Music V1 Flash. In ComfyUI these nodes write the tune and KSampler makes it heard; the engine here does both in one run.
+        NodeDef(
+            ComfyClips.FLASH_SCORE, "ACE Music Flash Generate ABC", "model/conditioning/ace",
+            listOf(clip, caption, lyrics, duration, seed("seed"), int("max_abc_tokens", 8192, 1, 8192).unread()) + planMode + knobs("abc", 0.7, 30, 0.9, 1.005, 100) + depth,
+            listOf(out("STRING", "abc"), out("STRING", "plan")),
+            about = "Wire abc into $FLASH: the song then gets a score before its notes. The engine writes both in one run and keeps the score to itself, so there is no text of it to read or change.",
+        ) {
+            flashClip()
+            idle(UNREAD)
+            if (planned()) fail("plan_mode.plan", NO_PLAN, IN_CAPTION)
+            val s = ScoreV(str("caption"), str("lyrics"), long("seed"))
+            listOf(s, s)
+        },
+        NodeDef(
+            ComfyClips.FLASH_PROMPT, "ACE Music Flash Generate Music", "model/conditioning/ace",
+            listOf(clip, caption, lyrics, duration, seed("seed"), bool("use_abc", false, required = false, tip = "Writes a score first and sings from it: slower.")) + planMode +
+                In("abc", "STRING", false, "", multiline = true, idle = true, port = true) + knobs("music", 1.0, 100, 0.95, 1.2, 50) + knobs("abc", 0.7, 30, 0.9, 1.005, 100) + depth,
+            listOf(out("CONDITIONING"), out("FLOAT", "seconds")),
+            about = "ACE-Music V1 Flash: the style and the words, in 30 languages. It plans the tempo and the key itself: say them in the caption. Made with ACE Music, https://acemusic.ai",
+        ) {
+            flashClip()
+            idle(UNREAD)
+            if (planned()) fail("plan_mode.plan", NO_PLAN, IN_CAPTION)
+            val said = str("caption") to str("lyrics")
+            if (said.first.isBlank()) fail("caption", "there is no description of the song", "the style, the instruments, the voice and the mood")
+            val long = (said.first.trim() + said.second.trim()).let { it.codePointCount(0, it.length) }
+            if (long > MusicAudio.FLASH_TEXT_MAX) fail("lyrics", "the caption and the lyrics have $long characters together, and the engine takes ${MusicAudio.FLASH_TEXT_MAX}", "fewer verses")
+            val score = any("abc").let { a ->
+                if (a !is ScoreV && a?.toString()?.isNotBlank() == true) fail("abc", "the phone's engine sings from a score it wrote itself, and reads no other", "abc left empty; use_abc true, or the abc of ${ComfyClips.FLASH_SCORE}, for one of its own")
+                a as? ScoreV
+            }
+            if (score != null && (score.caption to score.lyrics) != said) note("the score is written for the caption and lyrics of this node, not for those of ${ComfyClips.FLASH_SCORE}", "abc")
+            val seconds = float("duration")
+            val flash = FlashWords(seconds, score != null || bool("use_abc"), listOfNotNull(long("seed"), score?.seed))
+            listOf(CondV(said.first, clip(), song = SongWords(said.second, 0, "", "", true, flash)), seconds)
+        },
+        NodeDef(ComfyClips.FLASH_LATENT, "Empty ACE Music Flash Latent Audio", "model/latent/ace", listOf(float("seconds", 30.0, 0.04, 600.0, 0.04), batch), LATENT, about = "An empty song of so many seconds: wire the seconds of $FLASH in.") {
+            one(); listOf(SongLatent(float("seconds")))
+        },
+        NodeDef(
+            "SampleAceMusicFlash", "ACE Music Flash Sampler (DEPRECATED)", "sampling/audio",
+            listOf(link("model", "MODEL", clips = true), link("conditioning", "CONDITIONING"), seed("seed"), pick("sampler", "ab3", "euler"), int("steps", 15, 1, 1000)), LATENT,
+            about = "KSampler does the same.",
+        ) {
+            val m = (any("model") as? SongModelV)?.takeIf { it.song.flash } ?: fail("model", "this sampler is for ACE-Music V1 Flash alone", "KSampler")
+            val song = ComfyClips.flash(this, m, "conditioning", null, str("sampler"), "sampler")
+            onRun { x -> song.run(x); null }
+            listOf(song)
+        },
     )
+
+    // ---- what Flash's two writers share ----
+
+    private val FLASH get() = ComfyClips.FLASH_PROMPT
+    private val caption get() = text("caption", multiline = true, tip = "The style: genre, instruments, tempo, key, mood, voice and the language it sings in.")
+    private val lyrics get() = text("lyrics", multiline = true, tip = "The words, with [Verse] and [Chorus] between them. Empty for an instrumental.")
+    private val duration get() = float("duration", 30.0, 0.08, 600.0, 0.04, tip = "Seconds, 5 to 180 here. The song can end a little earlier.")
+
+    private fun In.unread() = In(name, type, false, default, min, max, step, idle = true)
+
+    /** The five numbers a writer is sampled with, as ComfyUI has them for each thing it writes. */
+    private fun knobs(what: String, temperature: Double, k: Long, p: Double, penalty: Double, window: Long): List<In> = listOf(
+        float("${what}_temperature", temperature, 0.05, 2.0, 0.05), int("${what}_top_k", k, 1, 1000), float("${what}_top_p", p, 0.01, 1.0),
+        float("${what}_repetition_penalty", penalty, 1.0, 2.0, 0.005), int("${what}_penalty_window", window, 0, 100),
+    ).map { it.unread() }
+
+    private val depth get() = int("loop_depth", 2, 1, 20).unread()
+    private val planMode get() = In(
+        "plan_mode", "COMBO", false, "generate", options = { listOf("generate", "use supplied plan") }, idle = true,
+        dyn = mapOf("generate" to knobs("plan", 1.0, 30, 0.9, 1.0, 0), "use supplied plan" to listOf(In("plan", "STRING", false, "", multiline = true, idle = true, port = true))),
+    )
+
+    private const val UNREAD = "not read here, the engine writes with the model's own settings"
+    private const val NO_PLAN = "the phone's engine plans the song itself and reads no plan"
+    private const val IN_CAPTION = "plan_mode \"generate\", with the tempo and the key in the caption (\"84 BPM, C minor\")"
+
+    /** Whether somebody wrote a plan of their own. */
+    private fun PlanNode.planned() = str("plan_mode") != "generate" && any("plan_mode.plan").let { it !is ScoreV && it?.toString()?.isNotBlank() == true }
+
+    private fun PlanNode.flashClip() {
+        val c = clip()
+        if (c.song?.flash != true) fail("clip", "$FLASH_ONLY, and this is ${c.from}", "the CLIP of a CheckpointLoaderSimple that loads \"${com.abrah.nightmare.music.MusicModel.FLASH_ID}\"")
+    }
+    private const val FLASH_ONLY = "this node writes with the text encoder of ACE-Music V1 Flash"
 
     private val LANGUAGES get() = ("ar az bg bn ca cs da de el en es fa fi fr he hi hr ht hu id is it ja ko la lt ms ne nl no pa pl pt ro ru sa sk sr sv sw ta te th tl tr uk ur vi yue zh unknown").split(' ').toTypedArray()
     private val KEYS get() = listOf("major", "minor").flatMap { m -> "C C# Db D D# Eb E F F# Gb G G# Ab A A# Bb B".split(' ').map { "$it $m" } }.toTypedArray()
 
-    private fun decode(cls: String, title: String, vararg more: In) = NodeDef(cls, title, "model/latent", listOf(samples, vae) + more, AUDIO, about = "The song of ACE-Step, or the sound MiniMax H3 makes with its clip.") {
-        val l = latent("samples") as? SampledClip ?: fail("samples", "that latent holds no sound", "the LATENT of a KSampler with ACE-Step, or of a sampler with MiniMax H3")
+    private fun decode(cls: String, title: String, vararg more: In) = NodeDef(cls, title, "model/latent", listOf(samples, vae) + more, AUDIO, about = "A song, or the sound MiniMax H3 makes with its clip.") {
+        val l = latent("samples") as? SampledClip ?: fail("samples", "that latent holds no sound", "the LATENT of a KSampler with a music model, or of a sampler with MiniMax H3")
         if (!l.film.song && (!l.film.sound || l.film.control != null)) fail("samples", "${l.label} makes no sound", if (l.film.control != null) "the audio of GetVideoComponents, from the driving video" else "CreateVideo without audio")
         l.parts(vae(), true)
         listOf(SoundV(l.film))

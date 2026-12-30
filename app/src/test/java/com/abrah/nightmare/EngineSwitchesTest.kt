@@ -1,0 +1,62 @@
+package com.abrah.nightmare
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/** ⭐ The switches the app gives the DiT engine for what a phone has proved: on there, and nowhere else. */
+class EngineSwitchesTest {
+    private fun caps(arch: Int, soc: String, measured: Boolean = false, ram: Long = 11L shl 30) =
+        DeviceProbe.Caps(arch = arch, vtcmMb = 8, measured = measured, soc = soc, ramBytes = ram)
+    private val s25 = caps(79, "SM8750")
+    private val none = emptyMap<String, String>()
+    private val others = listOf(
+        caps(68, "SM8350"), caps(69, "SM8450"), caps(73, "SM8550"), caps(73, "SM8635"), caps(73, "SM8735"), caps(75, "SM8650"),
+        caps(81, "SM8850"), caps(85, "SM8950"), caps(79, "SM9999"), s25.copy(qualcomm = false),
+    )
+
+    /** ⭐ Engine `dit/253`. ⚠ A model or a chip is added with its measurement, never to make this pass. */
+    @Test
+    fun wansFusedOpsAreForThe5BModelsOnV79() {
+        val fiveB = setOf("wan22_ti2v_turbo", "wan22_fun5b_control")
+        val models = ModelCatalog.all + ModelCatalog.video
+        for (id in fiveB) assertTrue("$id is in the catalogue", models.any { it.id == id })
+        for (m in models) {
+            val want = if (m.id in fiveB) mapOf("NM_WAN_FUSED" to "1") else none
+            for (c in listOf(s25, caps(79, "SM9999", measured = true))) assertEquals("${m.id} on ${c.soc}", want, BackendProcess.wanFusedEnv(m, c, noFusion = false))
+            for (c in others) assertEquals("${m.id} on v${c.arch} ${c.soc}", none, BackendProcess.wanFusedEnv(m, c, noFusion = false))
+            assertEquals("fusions are off on this phone, ${m.id}", none, BackendProcess.wanFusedEnv(m, s25, noFusion = true))
+        }
+        assertEquals("no model", none, BackendProcess.wanFusedEnv(null, s25, noFusion = false))
+    }
+
+    /** ⭐ Engine `dit/293`. ⚠ A chip is added with its measurement, never to make this pass. Which file it is: [H3UpdateTest]. */
+    @Test
+    fun h3sFusedBlocksAreForTheTurboFileOnV79() {
+        val on = mapOf("NM_H3_FUSED" to "1")
+        for (c in listOf(s25, caps(79, "SM9999", measured = true))) assertEquals(c.soc, on, BackendProcess.h3FusedEnv(true, c, noFusion = false))
+        for (c in others) assertEquals("v${c.arch} ${c.soc}", none, BackendProcess.h3FusedEnv(true, c, noFusion = false))
+        val dir = java.io.File("no-such-folder")
+        assertTrue("H3 Image", ModelCatalog.h3FusedRan(ModelCatalog.byId("minimax_h3_image"), dir))
+        for (m in ModelCatalog.all.filter { it.id != "minimax_h3_image" }) assertEquals(m.id, false, ModelCatalog.h3FusedRan(m, dir))
+        assertEquals("another file", none, BackendProcess.h3FusedEnv(false, s25, noFusion = false))
+        assertEquals("fusions are off on this phone", none, BackendProcess.h3FusedEnv(true, s25, noFusion = true))
+    }
+
+    /** ⭐ Engine `dit/289`: FLUX.2 and MOSS on v79's NPU, which a phone has run; not FLUX.3 and Fibo 2.0, whose decoder it is too. An 8 GB phone asks too: the engine looks at the free RAM. */
+    @Test
+    fun flux2sDecodeComesInLargePiecesOnV79() {
+        val on = mapOf("NM_VAE_DECODE_WHOLE" to "2000")
+        fun env(m: ModelSpec, c: DeviceProbe.Caps, noFusion: Boolean = false, elsewhere: Boolean = false) = BackendProcess.decodeWholeEnv(m, c, noFusion, elsewhere)
+        val run = setOf(Family.FLUX2, Family.MOSS)
+        val dits = ModelCatalog.all.filter { it.isDit }
+        assertEquals("each of them is in the catalogue", run, dits.map { it.family }.toSet() intersect run)
+        for (m in dits) {
+            val want = if (m.family in run) on else none
+            for (c in listOf(s25, caps(79, "SM8750", ram = 7L shl 30))) assertEquals("${m.id}, ${c.ramBytes shr 30} GiB", want, env(m, c))
+            for (c in others) assertEquals("${m.id} on v${c.arch} ${c.soc}", none, env(m, c))
+            assertEquals("${m.id} on the GPU or the CPU", none, env(m, s25, elsewhere = true))
+            assertEquals("${m.id}, fusions off", none, env(m, s25, noFusion = true))
+        }
+    }
+}

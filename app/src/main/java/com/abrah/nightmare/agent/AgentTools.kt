@@ -403,14 +403,14 @@ class AgentTools(
             val path = pictureOf(inputs.getString(node))
             // ⭐ Audit A07-4: a copy of the flow's own, beside Send to a flow's. The chat's files go with the chat, and the
             // node then named a file that was gone.
-            // ⚠ Named by its content: a chat that sends the same picture again wrote one more copy each time, and none is deleted
-            // (a saved flow may name it).
+            // ⚠ Named by its content: a chat that sends the same picture again wrote one more copy each time. One nothing names
+            // any more goes at a later start of the app.
             val sha = com.abrah.nightmare.LoraInstall.sha256(File(path)) { false }.take(24)
             val own = File(File(ctx.filesDir, "sent").apply { mkdirs() }, "agent_$sha.png")
             if (own.length() != File(path).length() || !own.isFile) {
                 copies += own
                 File(path).copyTo(own, overwrite = true)
-            }
+            } else own.setLastModified(System.currentTimeMillis())  // ⚠ Used again now: [com.abrah.nightmare.PickedFiles.sweep] goes by its age.
             // ⭐ CHECK-B: [Graph.withNewPicture], as every other picker: the old picture's mask and crop sat on this one.
             g = g.withNewPicture(node, own.absolutePath)
         }
@@ -426,7 +426,7 @@ class AgentTools(
             throw e
         }
         val swapEdits = req.params.flatMap { (id, p) -> p.map { (k, v) -> Triple(id, k, v) } }
-            .filter { (id, _, _) -> g.byId[id]?.type?.let { SdSampler.isSwapType(it) } == true }
+            .filter { (id, _, _) -> g.byId[id]?.type?.let { SdSampler.hasControlNet(it) } == true }
         val result = wires.fold(g) { acc, (from, to, port) -> wired(acc, from, to, port) }
         host.edit { s ->
             // ⭐ A Swap node's ControlNet / IP-Adapter edits wire their picture nodes exactly as the
@@ -775,7 +775,7 @@ class AgentTools(
             SAVE -> ctx.getString(R.string.agent_save_first)
             DISCARD -> ctx.getString(R.string.agent_discard)
             DELETE -> ctx.getString(R.string.delete)
-            REPLACE -> ctx.getString(R.string.cn_replace)
+            REPLACE -> ctx.getString(R.string.tag_replace)
             DOWNLOAD -> ctx.getString(R.string.download)
             CANCEL -> ctx.getString(R.string.cancel)
             else -> option
@@ -842,8 +842,8 @@ You are the assistant inside Dayhare, an Android app that generates images on th
             - Change the workflow already on the canvas when the request is about it ("make it 3:4", "add a LoRA"): get_canvas, then set_params, add_node and connect. Start another only for a different kind of job.
             - To start one: new_flow with a ready-made workflow from list_flows when one fits the job, else write your own in ComfyUI's API format with set_workflow.
             - The usual shape is UNETLoader, CLIPLoader and VAELoader, two CLIPTextEncode, EmptyLatentImage, KSampler, VAEDecode, SaveImage. Leave clip_name and vae_name out unless the person names a file: the model's own are taken. CheckpointLoaderSimple works for every model too.
-            - LoRA: LoraLoaderModelOnly between the loader and KSampler. Image to image: LoadImage, VAEEncode, KSampler with denoise under 1. Inpaint: LoadImage's MASK (the person paints it on the node) into SetLatentNoiseMask. Edit with an edit model (FLUX.2, Qwen Image 2.1, FLUX.3, Fibo 2): VAEEncode into ReferenceLatent on the conditioning, an empty latent, denoise 1. Second pass: LatentUpscaleBy, then another KSampler at denoise 0.4 to 0.6. ControlNet: only the SD 1.5 and SDXL Swap models.
-            - Video (Wan 2.2, MiniMax H3) and songs (ACE-Step 1.5): start from the ready-made workflow (comfy_t2v, comfy_i2v, comfy_h3_ref, comfy_t2v14, comfy_motion, comfy_music) and change its numbers. They end in CreateVideo and SaveVideo, or VAEDecodeAudio and SaveAudioAdvanced. The person picks a driving video on LoadVideo themselves.
+            - LoRA: LoraLoaderModelOnly between the loader and KSampler. Image to image: LoadImage, VAEEncode, KSampler with denoise under 1. Inpaint: LoadImage's MASK (the person paints it on the node) into SetLatentNoiseMask. Edit with an edit model (FLUX.2, Qwen Image 2.1, FLUX.3, Fibo 2): VAEEncode into ReferenceLatent on the conditioning, an empty latent, denoise 1. Second pass: LatentUpscaleBy, then another KSampler at denoise 0.4 to 0.6. ControlNet: the SD 1.5 and SDXL Swap models (canny, depth, openpose), and Anima 2B, not 2.9B (depth, openpose; strength 0.8, end_percent 0.5).
+            - Video (Wan 2.2, MiniMax H3) and songs (ACE-Step 1.5, ACE-Music V1 Flash): start from the ready-made workflow (comfy_t2v, comfy_i2v, comfy_h3_ref, comfy_t2v14, comfy_motion, comfy_music, comfy_music_flash) and change its numbers. They end in CreateVideo and SaveVideo, or VAEDecodeAudio and SaveAudioAdvanced. The person picks a driving video on LoadVideo themselves.
             - Only the nodes of list_nodes exist: no custom nodes. Look a node up with node_info before you use one you are not sure of. Use only installed models (list_models) and files.
             - Use the model's recommended steps, cfg and size from list_models unless asked otherwise; renders are slow on a phone. The distilled models (Turbo, Klein) run at cfg 1, where the negative prompt is not read.
             - LoRAs: list_loras for what is installed; search_loras + download_lora to get one for the model's family; then set_params 'loras'. Put the trigger words in the prompt.

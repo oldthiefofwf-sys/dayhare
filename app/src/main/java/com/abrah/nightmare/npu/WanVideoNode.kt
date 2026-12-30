@@ -94,15 +94,15 @@ object WanVideoNode : NodeType {
         // ⭐ The image nodes' LoRA picker (`NodeInspector`'s LoRA row, drawn at the top, never in the
         // knob loop); merged with the prompt's `<lora:…>` tags in [runPorts].
         Widget(com.abrah.nightmare.SdSampler.LORAS, "string", ""),
-        Widget("seed", "int", "0", hintRes = R.string.hint_seed_clip),
+        Widget("seed", "int", "0", hintRes = R.string.hint_seed),
         // ⭐ 0 = ONE frame, a still picture (a tester's wish, 2026-10-19: "1 frame Wan 2.2, basically a txt to img").
         // ⭐ The 8 Gen 1's few lengths are chips, as MiniMax H3's ([gen1Lengths]).
         if (onGen1()) Widget("seconds", "string", GEN1_DEFAULT, options = gen1Lengths().keys.toList(), hintRes = R.string.hint_wan_seconds_gen1)
-        else Widget("seconds", "int", "5", 0.0, MAX_SECONDS.toDouble(), hintRes = R.string.hint_wan_seconds),
+        else Widget("seconds", "int", "5", 0.0, MAX_SECONDS.toDouble(), hintRes = R.string.hint_wan_seconds, noteRes = R.string.hint_wan_seconds_short),
         // ⭐ Twice the frames, a new one between every pair ([FrameInterp], the user's call 2026-10-26). Every Wan node.
         Widget(SMOOTH, "bool", "false", hintRes = R.string.hint_wan_smooth),
         // ⭐ Up to 10 parts, each starting on the last frame of the one before ([WanParts], the user's call 2026-10-27).
-        Widget(WanParts.PARTS, "int", "1", 1.0, WanParts.MAX.toDouble(), hintRes = R.string.hint_wan_parts),
+        Widget(WanParts.PARTS, "int", "1", 1.0, WanParts.MAX.toDouble(), hintRes = R.string.hint_wan_parts, noteRes = R.string.hint_wan_parts_short),
         Widget(WanParts.PART_PROMPTS, "string", "", hintRes = R.string.hint_wan_part_prompts),
         Widget(WanParts.KEEP_COLOURS, "bool", "true", hintRes = R.string.hint_wan_keep_colours),
         // ⭐ The framing, exactly as [VideoSampleNode] carries it.
@@ -150,8 +150,9 @@ object WanVideoNode : NodeType {
         // budget audit, §4 item 1): a clip that failed to map below v79 learned a smaller budget, the person was told to
         // press Run again, and the same 2.75 launched. ⚠ This model's OWN cap only, not the phone-wide one 1.6.285-1.6.313
         // learned from pictures ([com.abrah.nightmare.DeviceProbe.ownDitMapCap]): a clip never read that before either.
-        val budget = clipBudget(spec, pinnedBytes(w, h, passFrames(node, p), prof), prof)
-        return ContextKey(spec.backendType, spec.id, spec.native.width, spec.native.height, budget)
+        val pinned = pinnedBytes(w, h, passFrames(node, p), prof)
+        return ContextKey(spec.backendType, spec.id, spec.native.width, spec.native.height, clipBudget(spec, pinned, prof))
+            .also { it.clip = com.abrah.nightmare.DitMemoryPlan.Clip(pinned, prof, com.abrah.nightmare.Prefs.wanStream) }
     }
 
     /**
@@ -654,8 +655,8 @@ object WanVideoNode : NodeType {
     )
 
     /**
-     * ⭐ MiniMax H3 ([H3Node], `docs/MINIMAX-H3.md` §5b and §5d): 24 fps, euler on the engine's own FastH3 schedule
-     * (`dit/072`'s knots: no sigmas sent), 32 px tokens (16x VAE, patch 2), 384 to 1344 a side within ComfyUI's
+     * ⭐ MiniMax H3 ([H3Node], `docs/MINIMAX-H3.md` §5b and §5d): 24 fps, euler on the engine's own 4-step schedule
+     * (`dit/072`'s knots: no sigmas sent; the turbo file's shift is [ModelCatalog.videoShift]), 32 px tokens (16x VAE, patch 2), 384 to 1344 a side within ComfyUI's
      * 768x1344 cap, 5 s at most (124 frames, 384x384 measured at 716 s). Always streamed at a budget ([memoryBudget]).
      * ~300 KB of compute a token: 2,482 MB at 1152x640 1.6 s (8,640 tokens), 1,811 MB at 768x1344 0.9 s (7,056).
      * Its video VAE decodes whole frames in its own temporal chunks (`#2103`), so no spatial tile.
@@ -796,7 +797,8 @@ object WanVideoNode : NodeType {
         // lookup ([PromptLoras.resolve] in the LoRA folder), sent with the request. ⚠ A LoRA fits its own model: a 5B
         // one on the 5B, a 14B one (Wan 2.1 or 2.2) on the 14B (the engine logs what it bound).
         val pos = PromptLoras.extract(wired.positive)
-        val neg = PromptLoras.extract(wired.negative)
+        // ⚠ No clip reads a negative prompt, and its box is hidden ([com.abrah.nightmare.NegativePrompt]): a `<lora:…>` left in one does nothing either.
+        val neg = PromptLoras.extract("")
         val loraDir = com.abrah.nightmare.BackendProcess.lorasDir(android)
         val installed = loraDir.list()?.toList().orEmpty()
         // ⭐⭐ Motion transfer takes NO LoRAs (the user's call, 2026-10-15): it has no picker, and its
@@ -998,8 +1000,12 @@ object WanVideoNode : NodeType {
         val heldOne = keepColours.takeIf { partCount == 1 && driving == null && frames > 1 && WanParts.holds(node.type, 1, startPng != null) }
         // ⚠ The decode's spatial tile changes the frames (a little), so it is part of the clip's key.
         val vaeTile = com.abrah.nightmare.BackendProcess.readWanVaeTileOverride(android) ?: vaeTileFor(w, h, prof)
-        // ⚠ A content address of everything the clip is made from, as [VideoSampleNode] does.
-        val key = sha1(
+        // ⭐ MiniMax H3's two files want two schedules: read off the file that is here, once for the whole clip.
+        val flowShift = ModelCatalog.videoShift(spec, spec.dir(android))
+        // ⭐ MiniMax H3's parts go on from each other's latents where the engine leaves them ([WanParts.HELD]); part 1's answer says so.
+        val asksLatents = sound && partCount > 1
+        // ⚠ A content address of everything the clip is made from, as [VideoSampleNode] does. ⚠ With the way its parts are joined ([latents]).
+        fun keyOf(latents: Boolean) = sha1(
             (listOf(
                 promptText, neg.text, used.toString(), "${w}x$h", frames.toString(), source?.address().orEmpty(),
                 loras.joinToString(";") { (f, s) -> "$f@$s" },
@@ -1008,12 +1014,17 @@ object WanVideoNode : NodeType {
                 // seed and size named one file. Turbo's and Fun's keys stay as they were (their cached clips).
                 // ⚠ By the node, not by [profileOf]: Turbo's on an 8 Gen 2 or 8 Gen 1 is another profile of the same model.
                 modelInKey(node.type, spec.id),
+                // ⚠ The file, for H3: after an update the same prompt and seed gave back the older file's clip.
+                flowShift?.let { "flow_shift=$it" },
                 vaeTile.takeIf { it > 0 }?.let { "vae_tile=$it" },
                 "smooth=2x".takeIf { smooth },
                 // ⭐ Parts: their count, prompts and colour lock make different frames.
-                partCount.takeIf { it > 1 }?.let { "parts=$it/${partPrompts.joinToString("\u0001")}/lock=$keepColours" },
+                partCount.takeIf { it > 1 }?.let {
+                    "parts=$it/${partPrompts.joinToString("\u0001")}/" + if (latents) "latents=${WanParts.HELD}" else "lock=$keepColours"
+                },
                 // ⚠ Only when held: switched off, the frames are the ones this name always had.
-                "lock=true".takeIf { heldOne == true },
+                // ⭐ The number is the way they are held: a clip 1.6.487 held (GitHub #224) is made again, not served.
+                "lock=2".takeIf { heldOne == true },
                 // ⚠⚠ The FRAMING too: `source.address()` is the unframed photo, so dragging the crop at
                 // the same seed wrote the old clip's name (GitHub #27 again), and a chain served the old
                 // film ([FilmJoin], keyed on this file's name).
@@ -1026,16 +1037,35 @@ object WanVideoNode : NodeType {
                 .joinToString("\u0000")
         )
         val dir = File(android.cacheDir, "video").apply { mkdirs() }
-        val raw = File(dir, "wan_$key.nmv")
-        val out = File(dir, "clip_wan_$key.mp4")
+        var goesOn = asksLatents
+        var key = keyOf(goesOn)
+        var raw = File(dir, "wan_$key.nmv")
+        var out = File(dir, "clip_wan_$key.mp4")
         // ⚠ How far an earlier run of this very clip got ([ClipFrames]); all parts made = only the encode is left.
-        val marker = File(dir, "wan_$key.parts")
-        val rawSound = File(raw.path + ".pcm")
+        var marker = File(dir, "wan_$key.parts")
+        var rawSound = File(raw.path + ".pcm")
+        /** ⚠ The files are named by the way the parts are joined: known for sure only once part 1 is back. */
+        fun joinedBy(latents: Boolean) {
+            goesOn = latents
+            key = keyOf(latents)
+            raw = File(dir, "wan_$key.nmv")
+            out = File(dir, "clip_wan_$key.mp4")
+            marker = File(dir, "wan_$key.parts")
+            rawSound = File(raw.path + ".pcm")
+        }
         for (d in listOf(dir, android.cacheDir)) {
-            ClipFrames.stale(d.listFiles().orEmpty().toList(), System.currentTimeMillis(), key).forEach { it.delete() }
+            ClipFrames.stale(d.listFiles().orEmpty().toList(), System.currentTimeMillis(), key, keyOf(false)).forEach { it.delete() }
         }
         val clipFrames = plan?.frames ?: frames
-        if (partCount > 1) ctx.say("$partCount parts of $clipFrames frames, each starting on the last frame of the one before" +
+        val allParts = if (motion != null && plan != null) WanFun.partsOf(plan.frames, WanFun.partFramesFor(w, h)).size else partCount
+        val latentsThere = { part: Int -> ClipFrames.latentsWhole(ClipFrames.latentsOf(dir, key, part)) }
+        fun resumed() = ClipFrames.resume(marker, raw, allParts, w * h * 3L, HEADER_BYTES, latentsThere.takeIf { goesOn })
+        // ⚠ A film an earlier run began the old way goes on that way, never half one and half the other.
+        if (goesOn && resumed() == null) {
+            joinedBy(latents = false)
+            if (resumed() == null) joinedBy(latents = true)
+        }
+        if (partCount > 1 && !goesOn) ctx.say("$partCount parts of $clipFrames frames, each starting on the last frame of the one before" +
             if (keepColours) ", colours held to the first frame" else "")
         // ⭐ The same first line as every other model's ([com.abrah.nightmare.RunFacts]).
         val launch = com.abrah.nightmare.BackendProcess.launched?.takeIf { it.modelId == spec.id }
@@ -1058,8 +1088,8 @@ object WanVideoNode : NodeType {
         // With `all=disk` the weights reload for every clip anyway, so a relaunch costs ~3 s. ⚠ Only when
         // THIS process already served a clip: the first after a launch goes straight through.
         // ⚠ Not for a clip whose frames are all made: only the encode is left, and a restart that failed cost it its seeds.
-        val allParts = if (motion != null && plan != null) WanFun.partsOf(plan.frames, WanFun.partFramesFor(w, h)).size else partCount
-        fun allMade() = ClipFrames.resume(marker, raw, allParts, w * h * 3L, HEADER_BYTES)?.first == allParts
+        fun partsMade() = resumed()?.first ?: 0
+        fun allMade() = partsMade() == allParts
         val madeBefore = allMade()
         if (!madeBefore && freshBackendPerClip(arch, spec) && com.abrah.nightmare.BackendProcess.processId.let { it != null && it == servedBy }) {
             ctx.say("  a fresh backend for this clip")
@@ -1078,6 +1108,9 @@ object WanVideoNode : NodeType {
             ctx.warn(ctx.text(R.string.run_frames_kept, "The clip is rendered and its frames are kept for a day, or until you clean temp files. Press Run again to finish it without rendering"))
             return true
         }
+        // ⭐ The engine died, or did not come back between two parts: the next Run as it is goes on after the finished ones. Only the
+        // app's own death did, and a random seed made part 1 again. ⚠ Not after a refusal the person has to change something for.
+        var goesOnAsItIs = false
         fun unwrap(r: Ops.Result<Ops.Clip>, file: File): Ops.Clip = when (r) {
             is Ops.Result.Ok -> r.value
             is Ops.Result.Err -> {
@@ -1086,6 +1119,7 @@ object WanVideoNode : NodeType {
                 // crashes right after (SIGSEGV), and testers saw only "EOFException" (GitHub #20).
                 val log = com.abrah.nightmare.BackendProcess.newestLaunch()
                 if (gen1) com.abrah.nightmare.HexAnima.wanFailure(log)?.let { why ->
+                    goesOnAsItIs = true
                     throw IllegalStateException("node \"${node.id}\": Wan stopped on this phone's NPU ($why). Press Run to try again")
                 }
                 // ⚠ The engine can also refuse and LIVE: `cannot make enough memory available … need 4847 MB
@@ -1101,6 +1135,7 @@ object WanVideoNode : NodeType {
                 if (refused && !ownLengths && weightsRefused(mine)) {
                     if (com.abrah.nightmare.BackendProcess.restartCleanInstead()) throw IllegalStateException("node \"${node.id}\": " + com.abrah.nightmare.busyAfterStop(r.body))
                     com.abrah.nightmare.BackendProcess.learnDitMapLimit()?.let { cap ->
+                        goesOnAsItIs = secondsThatFit(w, h, clipLoras.size, ram, arch, prof, cap) >= pass / fps
                         throw IllegalStateException("node \"${node.id}\": " +
                             learnedAdvice(cap, w, h, pass / fps, loras.size, clipLoras.size, ram, arch, prof) + " [${r.body}]")
                     }
@@ -1114,6 +1149,7 @@ object WanVideoNode : NodeType {
                             ) + " [${r.body}]"
                     )
                 }
+                goesOnAsItIs = r.code == -1 && com.abrah.nightmare.BackendProcess.endedByItself()
                 throw IllegalStateException("node \"${node.id}\": ${com.abrah.nightmare.explainOpFailure(r.code, r.body)}",
                     RuntimeException("generate_video failed http ${r.code}. ${r.body}"))  // the report's stack keeps the answer as it came
             }
@@ -1123,7 +1159,8 @@ object WanVideoNode : NodeType {
         val clip = try { com.abrah.nightmare.BatteryHeat.watch(android, com.abrah.nightmare.Prefs.heatPause, ctx, { Ops.pauseVideo(it) }) {
         if ((motion == null || plan == null) && partCount > 1) runParts(
             ctx, node, spec, arch, partCount, partPrompts, keepColours, neg.text, used, w, h, clipFrames, fps, prof,
-            startPng, clipLoras, vaeTile, dir, key, raw, ::unwrap,
+            startPng, clipLoras, vaeTile, flowShift, dir, key, raw, resumed(), goesOn, ::unwrap, noRestart = { goesOnAsItIs = true },
+            oldWay = { joinedBy(latents = false); key to raw },
         ) else if (motion == null || plan == null) ClipFrames.resume(marker, raw, 1, w * h * 3L, HEADER_BYTES)?.let { (_, made) ->
             ctx.say("  the frames were made by an earlier run")
             Ops.Clip(raw.absolutePath, made, w, h, fps, 0L, audioPath = rawSound.takeIf { it.isFile }?.absolutePath)
@@ -1137,6 +1174,7 @@ object WanVideoNode : NodeType {
                 onProgress = { pr -> ctx.onProgress(pr) },
                 vaeTileSize = vaeTile,
                 refPng = h3Ref,
+                flowShift = flowShift,
             ),
             raw,
         ).also { c ->
@@ -1202,6 +1240,7 @@ object WanVideoNode : NodeType {
                         ctx.say("  a fresh backend for part ${pi + 1}")
                         com.abrah.nightmare.BackendProcess.stop()
                         if (ctx.switchKey?.invoke(keyFor(node, spec)) != true) {
+                            goesOnAsItIs = true
                             throw IllegalStateException("node \"${node.id}\": the backend did not restart for part ${pi + 1}")
                         }
                         servedBy = com.abrah.nightmare.BackendProcess.processId
@@ -1278,7 +1317,17 @@ object WanVideoNode : NodeType {
         }
         } catch (e: Exception) {
             // ⚠ After the last part, before the encode: joining the parts' sound can fill the disk.
-            keepFrames(cancelled = e is kotlinx.coroutines.CancellationException || coroutineContext[kotlinx.coroutines.Job]?.isActive == false)
+            val cancelled = e is kotlinx.coroutines.CancellationException || coroutineContext[kotlinx.coroutines.Job]?.isActive == false
+            if (!keepFrames(cancelled)) {
+                val made = partsMade()
+                if (goesOnAsItIs && !cancelled && RunResume.carriesOn && made in 1 until allParts) {
+                    RunResume.framesKept(node.id)
+                    ctx.warn(ctx.text(R.string.run_parts_kept,
+                        "%1\$s of %2\$s parts are made and kept for a day, or until you clean temp files. Press Run again to go on from there",
+                        made.toString(), allParts.toString()))
+                    // ⚠ Seeds an earlier death had kept do not outlive a Cancel or a refusal.
+                } else if (made < allParts) RunResume.framesGone(node.id)
+            }
             throw e
         }
         ctx.say("${clip.frames} frames in ${"%.1f".format(clip.serverMs / 1000.0)} s. Encoding")
@@ -1344,6 +1393,8 @@ object WanVideoNode : NodeType {
                     com.abrah.nightmare.RunFacts.videoSink(TAG, ctx.say)(it)
                 }
             }
+            // ⭐ Kept beside the clip too, for the film of one that continues it ([FilmSound]).
+            FilmSound.keep(out, clip.audioPath?.let { File(it) }, com.abrah.nightmare.RunFacts.videoSink(TAG, ctx.say))
             val posterId = ctx.images.put(poster, id = VideoWriter.posterIdFor(out))
             // ⭐⭐ A CHAIN (GitHub #29, the user's call 2026-10-15): started from a video node's last
             // frame, this clip CONTINUES that node's film, so `video` is the film so far and the last
@@ -1353,14 +1404,22 @@ object WanVideoNode : NodeType {
             var filmFrames = if (session != null) FrameInterp.doubled(clip.frames) else clip.frames
             var filmPoster = posterId
             if (prevFilm != null) {
-                val film = File(dir, "film_" + sha1(prevFilm.name + "\u0000" + out.name) + ".mp4")
-                filmFrames = if (film.isFile) FilmJoin.frames(film) else {
+                // ⭐ The film's sound ([FilmSound]): the film so far's, then this part's. A film without any is made as it always was.
+                val hasSound = FilmSound.of(prevFilm) || FilmSound.of(out)
+                // ⭐ A film at another rate than this part keeps its speed, silent or not.
+                val otherRate = FilmJoin.fpsOf(prevFilm).let { it != null && it != outFps }
+                val film = File(dir, "film_" + sha1(FilmSound.keyOf(prevFilm, out, hasSound, otherRate)) + ".mp4")
+                // ⚠ One whose sound failed, or was cancelled, is made again: it was served silent from then on.
+                filmFrames = if (film.isFile && (!hasSound || FilmSound.hasTrack(film))) FilmJoin.frames(film) else {
                     val j = FilmJoin.join(
                         prevFilm, out, film, outFps, com.abrah.nightmare.RunFacts.videoSink(TAG, ctx.say),
-                        VideoWriter.cancelledWith(coroutineContext[kotlinx.coroutines.Job]),
+                        VideoWriter.cancelledWith(job), keepTime = hasSound || otherRate,
                     )
                     ctx.say("  joined onto the film so far: ${j.frames} frames (${"%.1f".format(j.frames.toDouble() / outFps)} s)" +
                         if (j.copied) "" else ", re-encoded")
+                    if (hasSound) FilmSound.put(
+                        android, film, prevFilm, out, j, VideoWriter.cancelledWith(job), com.abrah.nightmare.RunFacts.videoSink(TAG, ctx.say),
+                    )
                     j.frames
                 }
                 filmFile = film
@@ -1382,6 +1441,7 @@ object WanVideoNode : NodeType {
                 RunResume.framesGone(node.id)
                 raw.delete()
                 marker.delete()
+                ClipFrames.dropLatents(dir, key)
                 clip.audioPath?.let { File(it).delete() }
             }
         }
@@ -1392,20 +1452,68 @@ object WanVideoNode : NodeType {
      * of part k - 1 (whose duplicate first frame is dropped), all written into [raw]. With [keepColours] every frame is
      * held to the first frame's colours ([WanParts.Lock]) BEFORE the next part starts from it, so the drift cannot
      * compound. Resumable as Motion transfer's parts are: a marker after each part, the same node run again carries on.
+     *
+     * ⭐ With [askLatents] (MiniMax H3 only) a part goes on from the latents the one before left ([WanParts.HELD]). [askedKey] and [askedRaw] are that film's;
+     * when part 1 comes back without latents, [oldWay] gives the names of the film joined as above, and nothing has been written yet.
+     * ⚠ In this order after a part: its frames on the disk, its sound, its latents, the marker that names them, the older latents gone.
      */
     private suspend fun runParts(
         ctx: NodeCtx, node: Node, spec: com.abrah.nightmare.ModelSpec, arch: Int, n: Int, prompts: List<String>,
         keepColours: Boolean, negative: String, used: Long, w: Int, h: Int, frames: Int, fps: Int, prof: WanProfile,
-        startPng: ByteArray?, loras: List<Pair<String, Double>>, vaeTile: Int, dir: File, key: String, raw: File,
-        unwrap: (Ops.Result<Ops.Clip>, File) -> Ops.Clip,
+        startPng: ByteArray?, loras: List<Pair<String, Double>>, vaeTile: Int, flowShift: Double?, dir: File, askedKey: String, askedRaw: File,
+        resume: Pair<Int, Int>?, askLatents: Boolean, unwrap: (Ops.Result<Ops.Clip>, File) -> Ops.Clip, noRestart: () -> Unit,
+        oldWay: () -> Pair<String, File>,
     ): Ops.Clip {
         val bytes = w * h * 3
+        // ⚠ By the name asked for: part 1 is rendered before the film has its name.
+        fun rawOf(pi: Int) = File(dir, "wan_${askedKey}_p$pi.nmv")
+        suspend fun render(pi: Int, start: ByteArray?, latents: Boolean): Ops.Clip {
+            ctx.say("  part ${pi + 1} of $n" + if (pi > 0 && prompts[pi] != prompts[pi - 1]) ": ${prompts[pi].take(60)}" else "")
+            val partRaw = rawOf(pi)
+            // ⚠ The backend names the file when it is THERE: an earlier run's must not answer for this part. The last part leaves none.
+            val keep = if (latents && pi < n - 1) ClipFrames.latentsOf(dir, askedKey, pi + 1).also { it.delete() } else null
+            readyRoute(ctx, spec)
+            val c = unwrap(
+                ctx.host.video(
+                    prompt = prompts[pi], negative = negative, width = w, height = h, frames = frames, fps = fps,
+                    seed = used + pi, steps = prof.steps, sampleMethod = prof.sampler, sigmas = prof.sigmas,
+                    tilingArgs = if (prof.sound) "" else prof.tiling, out = partRaw.absolutePath, startPng = start, loras = loras,
+                    onProgress = { pr -> ctx.onProgress(pr) },
+                    vaeTileSize = vaeTile,
+                    flowShift = flowShift,
+                    keepLatents = keep?.absolutePath,
+                    continueLatents = if (latents && pi > 0) ClipFrames.latentsOf(dir, askedKey, pi).absolutePath else null,
+                ),
+                partRaw,
+            )
+            check(c.width == w && c.height == h) { "part ${pi + 1} came back ${c.width}x${c.height}, not ${w}x$h" }
+            if (keep != null && c.latentsPath != null && ClipFrames.latentsWhole(keep)) return c
+            keep?.delete()
+            return c.copy(latentsPath = null)
+        }
+        fun drop(pi: Int) = rawOf(pi).let { it.delete(); File(it.path + ".pcm").delete() }
+
+        var key = askedKey
+        var raw = askedRaw
+        var goesOn = askLatents
+        // ⭐ Part 1 before anything is written: what it leaves decides how the film is joined, and so its files' names.
+        val first = if (askLatents && resume == null) try { render(0, startPng, latents = true) } catch (e: Throwable) { drop(0); throw e } else null
+        if (first != null && first.latentsPath == null) {
+            goesOn = false
+            oldWay().let { (k, f) -> key = k; raw = f }
+        }
+        if (askLatents) {
+            val all = WanParts.filmFrames(n, frames, goesOn)
+            ctx.say("$n parts of $frames frames, each " + (if (goesOn) "going on from the last ${WanParts.HELD} frames of the one before, picture and sound"
+                else "starting on the last frame of the one before" + if (keepColours) ", colours held to the first frame" else "") +
+                ": %d frames in all (%.1f s)".format(java.util.Locale.ROOT, all, all.toDouble() / fps))
+        }
+        if (goesOn) com.abrah.nightmare.RunFacts.partsWentOn()
         val marker = File(dir, "wan_$key.parts")
-        val resume = ClipFrames.resume(marker, raw, n, w * h * 3L, HEADER_BYTES)
         // ⭐ MiniMax H3's parts each have a soundtrack: joined beside the frames ([AudioMux.appendPart]).
         val audioRaw = File(dir, "wan_$key.audio")
         val audioFmt = File(dir, "wan_$key.audio.fmt")
-        if (resume == null) { audioRaw.delete(); audioFmt.delete() }
+        if (resume == null) AudioMux.forgetParts(audioRaw, audioFmt)
         var total = 0
         var ms = 0L
         var start = startPng
@@ -1431,43 +1539,42 @@ object WanVideoNode : NodeType {
                 if (resume != null && pi < resume.first) continue
                 kotlin.coroutines.coroutineContext.ensureActive()
                 if (pi > 0) {
-                    all.seek(HEADER_BYTES + (total - 1).toLong() * bytes)
-                    all.readFully(buf)
-                    start = pngOfRgb(buf, w, h)
+                    if (goesOn) start = null else {
+                        all.seek(HEADER_BYTES + (total - 1).toLong() * bytes)
+                        all.readFully(buf)
+                        start = pngOfRgb(buf, w, h)
+                    }
                     // ⭐ 8 Gen 3: every clip from a fresh backend, and a part is a clip (the rule in [runClip]).
                     if (freshBackendPerClip(arch, spec)) {
                         ctx.say("  a fresh backend for part ${pi + 1}")
                         com.abrah.nightmare.BackendProcess.stop()
                         if (ctx.switchKey?.invoke(keyFor(node, spec)) != true) {
+                            noRestart()
                             throw IllegalStateException("node \"${node.id}\": the backend did not restart for part ${pi + 1}")
                         }
                         servedBy = com.abrah.nightmare.BackendProcess.processId
                     }
                 }
-                ctx.say("  part ${pi + 1} of $n" + if (pi > 0 && prompts[pi] != prompts[pi - 1]) ": ${prompts[pi].take(60)}" else "")
-                val partRaw = File(dir, "wan_${key}_p$pi.nmv")
-                readyRoute(ctx, spec)
                 try {
-                    val c = unwrap(
-                        ctx.host.video(
-                            prompt = prompts[pi], negative = negative, width = w, height = h, frames = frames, fps = fps,
-                            seed = used + pi, steps = prof.steps, sampleMethod = prof.sampler, sigmas = prof.sigmas,
-                            tilingArgs = if (prof.sound) "" else prof.tiling, out = partRaw.absolutePath, startPng = start, loras = loras,
-                            onProgress = { pr -> ctx.onProgress(pr) },
-                            vaeTileSize = vaeTile,
-                        ),
-                        partRaw,
-                    )
+                    val c = first?.takeIf { pi == 0 } ?: render(pi, start, goesOn)
                     ms += c.serverMs
-                    check(c.width == w && c.height == h) { "part ${pi + 1} came back ${c.width}x${c.height}, not ${w}x$h" }
+                    // ⚠ The next part cannot go on without them, and joined the old way the film would be half and half. Nothing of this part is
+                    // written yet: Run again makes it once more.
+                    if (goesOn && pi < n - 1 && c.latentsPath == null) {
+                        noRestart()
+                        throw IllegalStateException("node \"${node.id}\": part ${pi + 1} was made, but what the next part goes on from could not be kept. " +
+                            "Is the phone's storage full?")
+                    }
                     // ⭐ No smoothing across the join ([WanParts.Lock.restart]).
                     if (pi > 0) lock?.restart()
-                    RandomAccessFile(partRaw, "r").use { f ->
-                        // ⚠ A later part's frame 0 IS its start picture, the clip's last frame: dropped, not shown twice.
-                        for (k in (if (pi == 0) 0 else 1) until c.frames) {
+                    // ⚠ A later part's frame 0 IS its start picture, the clip's last frame: dropped, not shown twice. So are the held ones.
+                    val again = if (pi == 0) 0 else if (goesOn) WanParts.HELD else 1
+                    val firstFrame = total - again
+                    RandomAccessFile(rawOf(pi), "r").use { f ->
+                        for (k in again until c.frames) {
                             f.seek(HEADER_BYTES + k.toLong() * bytes)
                             f.readFully(buf)
-                            if (keepColours) {
+                            if (keepColours && !goesOn) {
                                 val l = lock ?: WanParts.Lock(WanParts.stats(buf)).also { lock = it }
                                 l.apply(buf)
                             }
@@ -1478,14 +1585,17 @@ object WanVideoNode : NodeType {
                     }
                     all.fd.sync()
                     c.audioPath?.let { File(it) }?.let { pcm ->
-                        AudioMux.appendPart(pcm, audioRaw, audioFmt, dropFrames = if (pi == 0) 0 else 1, fps = fps)
+                        AudioMux.appendPart(pcm, audioRaw, audioFmt, firstFrame = firstFrame, fps = fps, part = pi, again = if (goesOn) again else 0)
                         pcm.delete()
                     }
-                    marker.writeText("${pi + 1} $total")
+                    if (goesOn) {
+                        c.latentsPath?.let { l -> RandomAccessFile(l, "rw").use { it.fd.sync() } }
+                        marker.writeText("${pi + 1} $total ${pi + 1}")
+                        ClipFrames.dropLatents(dir, key, but = pi + 1)
+                    } else marker.writeText("${pi + 1} $total")
                     showSoFar(ctx, all, raw, w, h, total, fps, key, pi, n)
                 } finally {
-                    partRaw.delete()
-                    File(partRaw.path + ".pcm").delete()
+                    drop(pi)
                 }
             }
             all.seek(0)

@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
+import com.abrah.nightmare.AnimaControl
 import com.abrah.nightmare.BuildConfig
 import com.abrah.nightmare.Graph as CanvasGraph
 import com.abrah.nightmare.ContextKey
@@ -68,11 +69,15 @@ abstract class PhoneFiles(protected val ctx: Context, private val images: ImageS
 
     private val songs = Lately<List<ComfySong>>(LIST_MS) {
         val caps = DeviceProbe.caps()
-        if (!MusicModel.isInstalled(ctx)) emptyList() else buildList<ComfySong> {
-            add(ComfySong(MusicNode.TURBO, MusicModel.ID, MusicModel.LABEL, loras = true))
-            if (MusicModel.isXlInstalled(ctx) && MusicNode.runsOn(MusicNode.XL, caps)) add(ComfySong(MusicNode.XL, SONG_XL, MusicModel.XL_LABEL, loras = false))
-            MusicImports.refresh(ctx)
-            for (id in MusicImports.ids) if (MusicImports.kindOfId(id) == MusicImports.Kind.ACE_DIT) add(ComfySong(id, MusicImports.nameOf(id)!!, MusicNode.modelLabel(id), loras = true))
+        buildList<ComfySong> {
+            if (MusicModel.isInstalled(ctx)) {
+                add(ComfySong(MusicNode.TURBO, MusicModel.ID, MusicModel.LABEL, loras = true))
+                if (MusicModel.isXlInstalled(ctx) && MusicNode.runsOn(MusicNode.XL, caps)) add(ComfySong(MusicNode.XL, SONG_XL, MusicModel.XL_LABEL, loras = false))
+                MusicImports.refresh(ctx)
+                for (id in MusicImports.ids) if (MusicImports.kindOfId(id) == MusicImports.Kind.ACE_DIT) add(ComfySong(id, MusicImports.nameOf(id)!!, MusicNode.modelLabel(id), loras = true))
+            }
+            // ⭐ One file with everything in it: it needs nothing of ACE-Step's.
+            if (MusicModel.isFlashInstalled(ctx) && MusicNode.runsOn(MusicNode.FLASH, caps)) add(ComfySong(MusicNode.FLASH, MusicModel.FLASH_ID, MusicModel.FLASH_LABEL, loras = false, flash = true))
         }
     }
     override fun songModels(): List<ComfySong> = songs.get()
@@ -85,14 +90,19 @@ abstract class PhoneFiles(protected val ctx: Context, private val images: ImageS
         LoraLibrary.baseOverrides(ctx)[name] ?: LoraLibrary.baseOf(File(com.abrah.nightmare.BackendProcess.lorasDir(ctx), name))
     override fun upscalers(): List<ComfyUpscaler> =
         UpscalerCatalog.installed(ctx).map { ComfyUpscaler(it.id, it.modelName(ctx), UpscaleNode.NATIVE_SCALE, UpscaleNode.MAX_OUT_EDGE) }
-    private val matting = Lately(LIST_MS) { ModelCatalog.installed(ctx).filter { it.matte } }
-    override fun removers(): List<ModelSpec> = matting.get()
+    private val matting = Lately(LIST_MS) {
+        listOfNotNull(ComfyRemover.QUICK.takeIf { com.abrah.nightmare.segment.Cutout.isInstalled(ctx) }) +
+            ModelCatalog.installed(ctx).filter { it.matte }.map { ComfyRemover(it.id, it.label, it) }
+    }
+    override fun removers(): List<ComfyRemover> = matting.get()
     override fun character(spec: ModelSpec): Boolean? =
-        if (!com.abrah.nightmare.SnapRef.takes(spec.family, inpaint = false) || !com.abrah.nightmare.SnapRef.runsOn(DeviceProbe.caps(), com.abrah.nightmare.DitRoute.hexAnima(spec))) null
-        else com.abrah.nightmare.SnapRef.isInstalled(ctx)
+        if (!com.abrah.nightmare.SnapRef.takes(spec.family, inpaint = false) || !com.abrah.nightmare.SnapRef.runsOn(DeviceProbe.caps(), com.abrah.nightmare.DitRoute.hexAnima(spec), spec.family)) null
+        else if (spec.family == Family.MOSS) com.abrah.nightmare.MossSnapRef.isInstalled(ctx) else com.abrah.nightmare.SnapRef.isInstalled(ctx)
     override fun controls(spec: ModelSpec): List<String> =
-        if (spec.family != Family.SD15_SWAP && spec.family != Family.SDXL_SWAP) emptyList()
-        else SwapInputs.TYPES.filter { it != SwapInputs.NONE && ControlNetCatalog.isInstalled(ctx, ControlNetCatalog.idFor(spec.family, it)) }
+        steers(spec).filter { ControlNetCatalog.isInstalled(ctx, ControlNetCatalog.idFor(spec.family, it)) }
+    override fun steers(spec: ModelSpec): List<String> =
+        if (!AnimaControl.takes(spec.family)) super.steers(spec)
+        else AnimaControl.kindsOn(spec)
 
     override fun parts(kind: PartKind): List<ComfyPart> = ComfyParts.all(ctx, models() + videoModels(), kind) + songParts(kind)?.let(ComfyParts::apart).orEmpty()
     override fun same(a: String, b: String): Boolean = ComfyParts.same(File(a), File(b))
@@ -208,7 +218,7 @@ abstract class PhoneFiles(protected val ctx: Context, private val images: ImageS
     }
 
     /** ⭐ The app's own Remove background: the remover on the edit sampler gives the photo back with its matte as the alpha ([com.abrah.nightmare.Matte]). */
-    override fun subject(p: Pix, remover: ModelSpec, on: RenderEvents): Mat = Pixels.channel(own(on) { file -> PhoneComfy.matte(file("photo", p), p.w, p.h, remover) }, 24)
+    override fun subject(p: Pix, remover: ComfyRemover, on: RenderEvents): Mat = Pixels.channel(own(on) { file -> PhoneComfy.matte(file("photo", p), p.w, p.h, remover) }, 24)
         .let { m -> if (m.w == p.w && m.h == p.h) m else Pixels.resize(m, p.w, p.h, Scale.BILINEAR) }
 
     private companion object {
@@ -327,16 +337,18 @@ class PhoneComfy(ctx: Context, private val core: ApiCore) : PhoneFiles(ctx, core
                 inputs[SdSampler.CONTROL] = picture("control", c.picture)
                 params += mapOf(SdSampler.CONTROLNET to c.type, SdSampler.CONTROL_STRENGTH to c.strength.toString())
                 if (c.ready) params[SdSampler.CONTROL_READY] = "true"
+                c.end?.let { params[SdSampler.CONTROL_END] = it.toString() }
             }
             return CanvasGraph(nodes + Node("render", SdSampler.typeFor(spec.family, job.mask != null), params, inputs))
         }
 
         /** The [w]x[h] picture at [uri] through [remover], as the app's own flow has it, on a canvas of its shape. ⚠ Pure. */
-        internal fun matte(uri: String, w: Int, h: Int, remover: ModelSpec): CanvasGraph = CanvasGraph(listOf(
+        internal fun matte(uri: String, w: Int, h: Int, remover: ComfyRemover): CanvasGraph = CanvasGraph(listOf(
             Node("photo", "core.image", params = mapOf("uri" to uri)),
-            Node(
-                "cut", SdSampler.typeFor(remover.family, false),
-                com.abrah.nightmare.Matte.renderSize(w, h, ModelCatalog.ditMax(remover.family)).let { (cw, ch) ->
+            if (remover.spec == null) Node("cut", com.abrah.nightmare.segment.CutoutNode.name, inputs = mapOf("image" to Source("photo", "image")))
+            else Node(
+                "cut", SdSampler.typeFor(remover.spec.family, false),
+                com.abrah.nightmare.Matte.renderSize(w, h, ModelCatalog.ditMax(remover.spec.family)).let { (cw, ch) ->
                     mapOf("model" to remover.id, "width" to cw.toString(), "height" to ch.toString(), "seed" to "1", "x" to "0", "y" to "0", "w" to "1", "h" to "1")
                 },
                 mapOf("image" to Source("photo", "image")),

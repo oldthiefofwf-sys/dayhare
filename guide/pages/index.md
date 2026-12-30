@@ -1,11 +1,11 @@
 ---
-title: "Offline AI image generator for Android, free"
-description: "Nightmare Mobile makes AI pictures, video and music on your Android phone. Free, no account, offline after the model download. For Snapdragon phones."
+title: "Local AI image generation on Android, offline and free"
+description: "On-device AI image generation on Android: Stable Diffusion, SDXL, FLUX.2, Z-Image and more, plus video and music. Free, no account, offline after the model download. For Snapdragon phones."
 ---
 
-# Nightmare Mobile: AI pictures, video and music on your Android phone
+# Nightmare Mobile: local AI image generation on Android
 
-**Nightmare Mobile is a free Android app that makes pictures, short videos and songs on the phone itself.** You download a
+**Nightmare Mobile is a free Android app for on-device AI image generation, short videos and songs.** You download a
 model once. After that it works offline, with no account and no upload. It runs on the NPU (the AI chip) of Snapdragon
 phones: you describe what you want, press **Run**, and the picture appears a few seconds to a few minutes later, depending
 on the model.
@@ -57,17 +57,17 @@ step.
 ## What your phone needs
 
 - **Android 12 or newer**, and a **Snapdragon** processor. Other chips (Exynos, Tensor,
-  MediaTek) have no supported NPU: on one, the app says so and offers no downloads. Text to image and
-  Image to image still run there with an imported SDXL MNN model, on the GPU or CPU.
+  MediaTek) have no supported NPU: on one, the app says so, and no picture or video model can be downloaded. Text to image and
+  Image to image still run there with an imported SDXL MNN model, on the GPU or CPU, and Remove background with its own 182 MB model.
 - Which models you can use depends on the chip:
 
 | chip | can run |
 |---|---|
 | Snapdragon 888 and newer | SD 1.5 models, upscaling; FLUX.2 Klein 4B and NitroFusion 2 on the graphics chip (GPU), slower than on a newer NPU and not yet timed on the 888 and 8 Gen 1 |
 | Snapdragon 8 Gen 1, 8+ Gen 1 | + Anima DiT (Turbo 1.1, Turbo 1.2b and 2.9B) and MOSS-Image SFT on the NPU through HexAnima's own kernels (being tested on these phones; with the switch off, Anima runs on the CPU, about 15 to 20 minutes at 512), and short Wan 2.2 Turbo clips (experimental) |
-| Snapdragon 8 Gen 2, 8s Gen 3 and newer | + Z-Image, NitroFusion 2, FLUX.2 Klein 4B and 9B, Anima DiT with Character from one picture (experimental below the 8 Elite), SD 1.5 Swap (not on the 8s Gen 3, 7 Gen 4 or 7+ Gen 3), Iris (on the 8s Gen 4, 8s Gen 3 and 7 Gen 4 with the NPU's matrix unit in its 8-bit mode, checked at every start, or off if that check fails: right pictures, but slower; Iris is not offered there); MOSS-Image and Wan 2.2 video (both experimental on these chips); on the 8 Gen 2 and 7+ Gen 3 also Qwen Image 2.1 Turbo (experimental) |
-| Snapdragon 8 Gen 3 and newer | + SDXL, Anima (12 GB), Qwen Image, MOSS-Image, FLUX.3 Klein, Image edit, Wan 2.2 video and Motion transfer; with 12 GB also Krea 2, Fibo 2.0, MiniMax H3 (video with sound), MiniMax H3 Image and Wan 2.2 14B |
-| Snapdragon 8 Elite and newer | + Neodragon video, the SDXL Swap defaults; with 12 GB also Ideogram 4 and FLUX.1 dev, Krea dev and Fill |
+| Snapdragon 8 Gen 2, 8s Gen 3 and newer | + Z-Image, NitroFusion 2, FLUX.2 Klein 4B and 9B, Anima DiT with Character from one picture (experimental below the 8 Elite), SD 1.5 Swap (not on the 8s Gen 3, 7 Gen 4 or 7+ Gen 3). The NPU of the 8s Gen 4, 8s Gen 3 and 7 Gen 4 runs these in its 8-bit mode, checked at every start; if the check fails, the pictures are still right, but slower. Also MOSS-Image and Wan 2.2 video (both experimental on these chips); also Qwen Image 2.1 Turbo (experimental; on the 8s Gen 4, 8s Gen 3 and 7 Gen 4 for text to image only); SDXL on the 8 Gen 2, 8s Gen 3 and 8s Gen 4: Illustrious XL and Juggernaut XL Ragnarok, also with LoRAs (SDXL Swap), in files that have only been run on a Galaxy S25 Ultra so far |
+| Snapdragon 8 Gen 3 and newer | + the other SDXL models, Anima (12 GB), Qwen Image, MOSS-Image, FLUX.3 Klein, Image edit, Wan 2.2 video and Motion transfer; with 12 GB also Krea 2, Fibo 2.0, MiniMax H3 (video with sound), MiniMax H3 Image and Wan 2.2 14B |
+| Snapdragon 8 Elite and newer | + Neodragon video, Illustrious XL Swap with ControlNet and IP-Adapter; with 12 GB also Ideogram 4 and FLUX.1 dev, Krea dev and Fill |
 | Snapdragon 8 Elite Gen 6 | the NPU and DiT models above |
 
 - **Storage**: models are downloaded separately, from about 1 GB (an SD 1.5 model) to

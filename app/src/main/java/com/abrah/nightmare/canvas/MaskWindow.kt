@@ -33,8 +33,6 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
@@ -454,12 +452,9 @@ internal fun MaskToolbar(
     if (!canPick && tool == MaskTool.PICK) tool = MaskTool.BRUSH
     var picking by remember { mutableStateOf(false) }
     var pickNote by remember { mutableStateOf<String?>(null) }
-    // ⭐ Auto (RMBG 3.0, GitHub #136): offered on every phone that can run it, installed or not, so a tap can say where
-    // to get it; hidden on a chip it would only refuse.
-    val canAuto = onAutoSubject != null && remember {
-        com.abrah.nightmare.ModelCatalog.byId(com.abrah.nightmare.ModelCatalog.RMBG3)
-            ?.buildFor(com.abrah.nightmare.DeviceProbe.caps()) != null
-    }
+    // ⭐ Auto (GitHub #136): offered on every phone, installed or not, so a tap can say where to get it
+    // ([com.abrah.nightmare.segment.Cutout]; RMBG 3.0 where that is the one installed).
+    val canAuto = onAutoSubject != null
     var autoBusy by remember { mutableStateOf(false) }
     var autoNote by remember { mutableStateOf<String?>(null) }
     val hasAuto = stored.ops.any { it is com.abrah.nightmare.MaskOp.Subject }
@@ -608,7 +603,7 @@ internal fun MaskToolbar(
               horizontalArrangement = Arrangement.spacedBy(8.dp),
           ) {
               for (n in listOf(com.abrah.nightmare.AddObjects.IMAGE_LAYER) + objectLayers) {
-                  FilterChip(
+                  com.abrah.nightmare.ui.StudioFilterChip(
                       selected = active == n,
                       onClick = { layer = n; selected = null },
                       label = {
@@ -991,7 +986,7 @@ internal fun MaskToolbar(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 com.abrah.nightmare.segment.Parser.TARGETS.forEach { t ->
-                    FilterChip(
+                    com.abrah.nightmare.ui.StudioFilterChip(
                         selected = t.id in picked,
                         // ⚠ One at a time: a second pick while the first is
                         // still parsing would queue a second pass over the same
@@ -1021,7 +1016,7 @@ internal fun MaskToolbar(
         }
         if (tools && (autoBusy || autoNote != null)) {
             Text(
-                if (autoBusy) stringResource(R.string.mask_auto_working) else autoNote.orEmpty(),
+                if (autoBusy) stringResource(if (com.abrah.nightmare.segment.Cutout.rmbgInstead()) R.string.mask_auto_working else R.string.mask_auto_working_quick) else autoNote.orEmpty(),
                 style = NoteTextStyle,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -1250,6 +1245,7 @@ internal fun MaskToolbar(
                                     busy = busy,
                                     onInstall = { onInstallParser?.invoke() },
                                     onCancel = { onCancelParser?.invoke() },
+                                    detail = stringResource(R.string.parser_about),
                                     onDelete = { onDeleteParser?.invoke() },
                                 )
                             }

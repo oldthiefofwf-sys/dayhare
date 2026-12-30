@@ -60,11 +60,11 @@ object PromptNode : NodeType {
     override val widgets get() = listOf(
         Widget(
             "prompt", "string", SelectedModel.spec.starterPrompt,
-            hintRes = R.string.hint_what_draw,
+            noteRes = R.string.hint_what_draw,
         ),
         Widget(
             "negative", "string", SelectedModel.spec.starterNegative,
-            hintRes = R.string.hint_negative,
+            noteRes = R.string.hint_negative,
         ),
     )
 
@@ -185,13 +185,14 @@ class SdSampler(
         // ⭐ Images 3 and 4 on a DiT edit (the user's call, 2026-10-21: up to 4 in all): sent after `reference`, whole,
         // bounded by [REF_MAX]. ⚠ Shown one at a time in the graph ([inputsFor]): wiring one reveals the next.
         *(if (family.edit && family.dit && !inpaint) EXTRA_REFS.map { Port(it, "IMAGE") }.toTypedArray() else emptyArray()),
-        if (SnapRef.takes(family, inpaint)) Port(SnapRef.SECOND, "IMAGE") else null,
+        if (SnapRef.takesMore(family, inpaint)) Port(SnapRef.SECOND, "IMAGE") else null,
         // ⭐⭐ SD 1.5 Swap's ControlNet picture — OPTIONAL: unwired, the picture
         // picked on the node is used ([CONTROL_IMAGE]). Swap only, for the same
         // reason `reference` is FLUX.2 only: a port that always errors is worse
         // than no port.
         // ⭐ SDXL Swap too since 1.6.101 (backend 023).
-        if (family == Family.SD15_SWAP || family == Family.SDXL_SWAP) Port(CONTROL, "IMAGE") else null,
+        // ⭐ …and Anima's ([AnimaControl]).
+        if (family == Family.SD15_SWAP || family == Family.SDXL_SWAP || AnimaControl.takes(family)) Port(CONTROL, "IMAGE") else null,
     )
     override val outputs = listOf(Port("image", "IMAGE"))
 
@@ -384,7 +385,7 @@ class SdSampler(
         const val MAX_SHIFT = 20.0
 
         /** ⚠ Pure: the families whose sampler is a flow and takes [SHIFT]: every DiT picture model. */
-        fun takesShift(family: Family): Boolean = family.dit && family != Family.WAN && family != Family.IRIS
+        fun takesShift(family: Family): Boolean = family.dit && family != Family.WAN
 
         /** ⚠ Pure: the node's shift as the engine reads it, or null for the model's own (0, blank, nonsense). */
         fun shiftOf(p: Map<String, String>): String? =
@@ -403,6 +404,8 @@ class SdSampler(
         const val PART_FILES = "part_files"
         /** …and a control picture that is a finished map already, so its edges are not looked for again. */
         const val CONTROL_READY = "control_ready"
+        /** ⭐ The share of the steps Anima's ControlNet ends after, a ComfyUI flow's `end_percent`; not a knob here. */
+        const val CONTROL_END = "control_end"
         /** ⭐ What reads the pose out of a photo ([SwapInputs.POSE_DETECTORS]); only openpose looks at it. */
         const val POSE_DETECTOR = "pose_detector"
 
@@ -437,10 +440,23 @@ class SdSampler(
             wired: android.graphics.Bitmap?,
             photo: android.graphics.Bitmap?,
             picked: android.graphics.Bitmap? = null,
+            /** ⭐ The body the run would draw a ready pose on ([OwnBody.shown]). */
+            person: OwnBody.Shown? = null,
         ): SwapInputs.Hint? {
             val cn = p[CONTROLNET].orEmpty().ifBlank { SwapInputs.NONE }
             if (cn == SwapInputs.NONE) return null
             val raw = wired ?: picked ?: photo ?: return null
+            // ⭐ Anima's reads depth, at the render's own size ([AnimaControl]): by the node's type, since its model may be an import's.
+            if (!isSwapType(node.type)) {
+                if (cn !in SwapInputs.typesFor(Family.ANIMA_DIT)) return null
+                val (w, h) = framedSize(node.copy(params = p))
+                val max = ModelCatalog.ditMax(Family.ANIMA_DIT)
+                return SwapInputs.depthHint(
+                    context, raw, cn, controlFrame(node, p, photo != null), ModelCatalog.ditSnap(w, max), ModelCatalog.ditSnap(h, max),
+                    p[POSE_DETECTOR].orEmpty().ifBlank { SwapInputs.POSE_BODY },
+                    own = person?.body?.let { b -> com.abrah.nightmare.pose.ReadyPose.of(raw)?.let { OwnBody.Posed(it, b) } },
+                )
+            }
             // ⚠⚠ At the RUN's size ([SwapInputs.sizeFor] the node's family): the default 512 showed
             // SDXL Swap a sparser canny than the 1024 pass its ControlNet is actually given.
             val size = ModelCatalog.byId(p["model"].orEmpty())?.family?.let(SwapInputs::sizeFor) ?: SwapInputs.SIZE
@@ -461,24 +477,22 @@ class SdSampler(
             else SwapInputs.Frame(
                 p[CTL_X]?.toFloatOrNull() ?: 0f, p[CTL_Y]?.toFloatOrNull() ?: 0f,
                 p[CTL_W]?.toFloatOrNull() ?: 1f, p[CTL_H]?.toFloatOrNull() ?: 1f,
-                CropNode.PAD_BLACK,
+                CropNode.PAD_BLACK, fill = true,
             )
 
         /**
-         * ⭐⭐ The IP-Adapter reference as the encoder will read it — the `reference` picture cut
-         * by [REF_X]'s region (black past the picture: it may be zoomed out √2, like an inpaint
-         * frame), then letterboxed SQUARE ([IpAdapter.square] centre-crops, and a region shaped
-         * like the render would lose its sides). ONE function for the run and the tile.
+         * ⭐⭐ The IP-Adapter reference as the encoder will read it — the picture cut by [REF_X]'s region (black past the
+         * picture: it may be zoomed out √2), which is a square with no bars until the person frames it
+         * ([com.abrah.nightmare.canvas.referenceRegion]). A region of another shape, saved before 1.6.489, is letterboxed
+         * square as it was ([IpAdapter.square] centre-crops, and would lose its sides). ONE function for the run and the tile.
          */
         fun ipReference(src: android.graphics.Bitmap, node: Node, p: Map<String, String>): android.graphics.Bitmap {
-            // ⚠ The untouched region is the whole picture FITTED in the render's shape — what
-            // the crop window opens on ([com.abrah.nightmare.canvas.pictureRegion]).
-            val r = com.abrah.nightmare.canvas.pictureRegion(
+            val r = com.abrah.nightmare.canvas.referenceRegion(
                 com.abrah.nightmare.canvas.CropRect(
                     p[REF_X]?.toFloatOrNull() ?: 0f, p[REF_Y]?.toFloatOrNull() ?: 0f,
                     p[REF_W]?.toFloatOrNull() ?: 1f, p[REF_H]?.toFloatOrNull() ?: 1f,
                 ),
-                src.width, src.height, swapAspect(node, p),
+                src.width, src.height,
             )
             val region = CropNode.render(src, r.x, r.y, r.w, r.h, 0, 0, CropNode.PAD_BLACK).first
             val side = maxOf(region.width, region.height)
@@ -772,6 +786,9 @@ class SdSampler(
         fun isSwapType(type: String): Boolean = type == SD15_SWAP.name || type == SD15_SWAP_INPAINT.name ||
             type == SDXL_SWAP.name || type == SDXL_SWAP_INPAINT.name
 
+        /** ⭐ …and every node with the ControlNet tile: those, and Anima's ([AnimaControl]), which has no IP-Adapter. */
+        fun hasControlNet(type: String): Boolean = isSwapType(type) || (AnimaControl.inBuild && (type == ANIMA_DIT.name || type == ANIMA_DIT_INPAINT.name))
+
         /**
          * ⭐ What a port is CALLED on screen. On a Swap node `reference` is IP-Adapter's picture,
          * so it says so (the user, 2026-10-07: *"call it ipadapter … rather than reference, it
@@ -797,12 +814,6 @@ class SdSampler(
         val KREA2 = SdSampler("krea2.sample", Family.KREA2, inpaint = false)
         /** ⭐ Anima on the DiT engine (`docs/ANIMA-GGML.md`) — text to image, like Krea 2. */
         val ANIMA_DIT = SdSampler("animadit.sample", Family.ANIMA_DIT, inpaint = false)
-        /**
-         * ⭐ Iris 3B Turbo (`docs/IRIS.md`) — text to image, like Krea 2. ⚠ No `iris.inpaint`: an
-         * inpaint renders a cut of any size, and Iris is only right at its trained sizes
-         * ([ModelSpec.fixedSizes]); it stays out until a masked render is measured.
-         */
-        val IRIS = SdSampler("iris.sample", Family.IRIS, inpaint = false)
         /** ⭐ MOSS-Image (`docs/MOSS.md`): its 8-step LoRA always on ([ModelSpec.ownLora]); inpaint is [MOSS_INPAINT]. */
         val MOSS = SdSampler("moss.sample", Family.MOSS, inpaint = false)
         /** ⭐ Ideogram 4 (`docs/ROADMAP.md`) — text to image only, its TurboTime LoRA always on ([ModelSpec.ownLora]). */
@@ -893,7 +904,7 @@ class SdSampler(
         const val DUMP_PATCH = "dump_patch"
 
         val ALL = listOf(
-            SD15, SD15_SWAP, SDXL, SDXL_SWAP, ANIMA, FLUX2, ZIMAGE, QWEN21, KREA2, ANIMA_DIT, IRIS, MOSS, IDEOGRAM, FLUX3, FLUX1, FIBO2, H3IMAGE,
+            SD15, SD15_SWAP, SDXL, SDXL_SWAP, ANIMA, FLUX2, ZIMAGE, QWEN21, KREA2, ANIMA_DIT, MOSS, IDEOGRAM, FLUX3, FLUX1, FIBO2, H3IMAGE,
             SD15_INPAINT, SD15_SWAP_INPAINT, SDXL_INPAINT, SDXL_SWAP_INPAINT, ANIMA_INPAINT,
             ZIMAGE_INPAINT, QWEN21_INPAINT, KREA2_INPAINT, ANIMA_DIT_INPAINT, MOSS_INPAINT, FLUX2_INPAINT,
             FLUX1_INPAINT, FIBO2_INPAINT,
@@ -1002,6 +1013,8 @@ class SdSampler(
      * (2026-09-17). ⚠ Order only; every widget is the same declaration.
      */
     override val widgets get() = when {
+        // ⭐ Anima's ControlNet: the Swap models' own knobs ([AnimaControl]).
+        AnimaControl.takes(family) -> ditWidgets() + controlWidgets() + listOfNotNull(Widget(OwnBody.PARAM, "bool", "false").takeIf { !inpaint })
         family.dit -> ditWidgets()
         family == Family.SD15_SWAP -> baseWidgets() + lorasWidget() + controlWidgets() + ipWidgets()
         // ⭐ LoRA + ControlNet + IP-Adapter (backends 023, 024).
@@ -1064,7 +1077,7 @@ class SdSampler(
         // rather than returning the cached picture unchanged.
         Widget(
             "seed", "int", "0",
-            hintRes = R.string.hint_seed_picture,
+            hintRes = R.string.hint_seed,
         ),
         // ⭐ A1111's variation seed (backend 037; a tester's wish, 2026-10-19): a picture you like, nudged. ⚠ Not on a
         // DiT model (`ditWidgets()` is built from this list): its engine takes no second seed yet.
@@ -1243,9 +1256,10 @@ class SdSampler(
         // ⭐ GitHub #129: the flow shift, 0 = the model's own ([SHIFT]).
         if (takesShift(family)) Widget(SHIFT, "float", "0.0", 0.0, MAX_SHIFT, fine = true, hintRes = R.string.hint_flow_shift) else null,
         // ⭐ SnapRef's two ([SnapRef]), drawn together beside its Characters choice (`canvas/SnapRefControls.kt`), only with a picture wired.
-        if (SnapRef.takes(family, inpaint)) Widget(SnapRef.TAKES, "string", SnapRef.CHARACTER, options = listOf(SnapRef.CHARACTER, SnapRef.STYLE)) else null,
+        if (SnapRef.takesMore(family, inpaint)) Widget(SnapRef.TAKES, "string", SnapRef.CHARACTER, options = listOf(SnapRef.CHARACTER, SnapRef.STYLE)) else null,
         if (SnapRef.takes(family, inpaint)) Widget(
-            SnapRef.STRENGTH, "float", "1.0", SnapRef.MIN_STRENGTH, SnapRef.MAX_STRENGTH, fine = true, hintRes = R.string.hint_ref_strength,
+            SnapRef.STRENGTH, "float", SnapRef.startStrength(family), SnapRef.MIN_STRENGTH, SnapRef.MAX_STRENGTH, fine = true,
+            hintRes = if (family == Family.MOSS) R.string.hint_ref_strength_moss else R.string.hint_ref_strength,
         ) else null,
         // ⭐ The hint goes on WIDTH alone, not on both: it describes the pair,
         // and saying it twice under two adjacent sliders is noise.
@@ -1309,10 +1323,10 @@ class SdSampler(
      */
     private fun controlWidgets() = listOf(
         Widget(
-            CONTROLNET, "string", SwapInputs.NONE, options = SwapInputs.TYPES,
+            CONTROLNET, "string", SwapInputs.NONE, options = SwapInputs.typesFor(family),
             hintRes = R.string.hint_controlnet,
         ),
-        Widget(CONTROL_STRENGTH, "float", "1.0", 0.0, 2.0),
+        Widget(CONTROL_STRENGTH, "float", if (family == Family.ANIMA_DIT) AnimaControl.STRENGTH else "1.0", 0.0, 2.0),
         Widget(CONTROL_IMAGE, "string", ""),
         Widget(POSE_DETECTOR, "string", SwapInputs.POSE_BODY, options = SwapInputs.POSE_DETECTORS),
         Widget(CTL_X, "float", "0"), Widget(CTL_Y, "float", "0"),
@@ -1351,8 +1365,9 @@ class SdSampler(
             // ⭐ On the NPU whatever "Runs on" says: the adapter was measured nowhere else.
             .let { k ->
                 val n = SnapRef.characters(family, inpaint, node)
-                if (n == 0) k else k.copy(snapRef = n, npu = true, snapRefStrength = SnapRef.strengthOf(p), snapRefStyle = SnapRef.style(family, inpaint, node))
+                if (n == 0) k else k.copy(snapRef = n, npu = true, snapRefStrength = SnapRef.strengthOf(p, family), snapRefStyle = SnapRef.style(family, inpaint, node))
             }
+            .let { k -> if (AnimaControl.on(family, node)) k.copy(control = true, npu = true) else k }
             .let { k -> if (offHexAnima(node, ModelCatalog.byId(key.model))) k.copy(ownEngine = true) else k }
             // ⭐ A picture past what the VAE was measured to take whole ([DitMemoryPlan.needsVaePieces]).
             .let { k ->
@@ -1537,10 +1552,10 @@ class SdSampler(
     /**
      * ⭐ Where Fix faces / Fix hands are offered ([com.abrah.nightmare.detail.Detailer]): every family with
      * a masked render. ⚠ Not inpaint (it IS the hand-made version), not Swap (its redraw needs the run's
-     * ControlNet pack), not Iris (no VAE to mask through) or Wan (a video).
+     * ControlNet pack) or Wan (a video).
      */
     private val offersDetail: Boolean
-        get() = !inpaint && family !in setOf(Family.IRIS, Family.WAN, Family.IDEOGRAM, Family.FLUX3, Family.FLUX1, Family.FIBO2, Family.H3IMAGE)
+        get() = !inpaint && family !in setOf(Family.WAN, Family.IDEOGRAM, Family.FLUX3, Family.FLUX1, Family.FIBO2, Family.H3IMAGE)
 
     /** ⭐ True when [node] will run the detail pass: what the Run's up-front tool check asks. */
     internal fun detailWanted(node: Node): Boolean = offersDetail && effectiveParams(node).let { p ->
@@ -1565,9 +1580,9 @@ class SdSampler(
     }
 
     private fun detailWidgets(): List<Widget> = listOfNotNull(
-        // ⭐ On every sampler but Wan and Iris: it acts on image to image, inpaint and Fix faces / hands.
+        // ⭐ On every sampler but Wan: it acts on image to image, inpaint and Fix faces / hands.
         Widget(MATCH_COLORS, "bool", "false", hintRes = R.string.hint_match_colours)
-            .takeIf { family != Family.WAN && family != Family.IRIS && family != Family.MOSS && family != Family.IDEOGRAM && family != Family.FLUX3 && family != Family.FLUX1 && family != Family.FIBO2 && family != Family.H3IMAGE },
+            .takeIf { family != Family.WAN && family != Family.MOSS && family != Family.IDEOGRAM && family != Family.FLUX3 && family != Family.FLUX1 && family != Family.FIBO2 && family != Family.H3IMAGE },
     ) + if (!offersDetail) emptyList() else listOf(
         Widget(com.abrah.nightmare.detail.Detailer.FIX_FACES, "bool", "false", hintRes = R.string.hint_fix_faces),
         Widget(com.abrah.nightmare.detail.Detailer.FIX_HANDS, "bool", "false", hintRes = R.string.hint_fix_hands),
@@ -1713,10 +1728,12 @@ class SdSampler(
         sayModel(ctx, p, w, h, wiredPicture = inputs["image"] != null)
         if (laid != null) ctx.say(ctx.text(R.string.run_moss_layout, "rendering with its layout"))
         val prompt = if (laid != null) Value.Prompt(laid, neg.text) else plain
+        checkTextOnly(ctx, p, inputs.values.any { it is Value.Image })
         // ⭐⭐ A DiT model renders whole, so it leaves here — EXCEPT an inpaint
         // one, which first needs the mask this function builds below. That
         // path rejoins at [runDitMasked] and returns before any op endpoint is
         // touched. `docs/MODELS.md` §9.
+        if (AnimaControl.on(family, node)) checkControl(ctx, node, p)
         if (family.dit && !inpaint) {
             if (SnapRef.wired(family, inpaint, node)) checkSnapRef(ctx, node, p)
             return runDit(
@@ -1725,6 +1742,7 @@ class SdSampler(
                 inputs["reference"] as? Value.Image,
                 w, h,
                 // ⚠ The engine reads the LAST picture for a style: a second one still wired is left out.
+                control = if (AnimaControl.on(family, node)) controlPicture(ctx, inputs, p, AnimaControl.kind(family, node)) else null,
                 extraRefs = (listOf(SnapRef.SECOND).filter { !SnapRef.style(family, inpaint, node) } + EXTRA_REFS).mapNotNull { inputs[it] as? Value.Image },
             )
         }
@@ -2086,7 +2104,12 @@ class SdSampler(
             val patchBmp = when {
                 family == Family.FLUX2 -> runDitEditCut(ctx, node, p, boxed, sentPng, inputs, w, h)
                 family == Family.FIBO2 && fiboMode != FIBO_REDRAW -> runDitEditCut(ctx, node, p, boxed, sentPng, emptyMap(), w, h)
-                else -> runDitMasked(ctx, node, p, boxed, sentPng, maskPng, w, h)
+                else -> runDitMasked(
+                    ctx, node, p, boxed, sentPng, maskPng, w, h,
+                    control = if (!AnimaControl.on(family, node)) null else depthControl(
+                        ctx, node, p, controlPicture(ctx, inputs, p, AnimaControl.kind(family, node)), hasPhoto = true, cut.image.width, cut.image.height,
+                    ) { hint -> padToCanvas(hintInCut(hint, cut.rect, frame.width, frame.height), w, h) },
+                )
             }
             if (p[DUMP_PATCH].equals("true", ignoreCase = true)) dumpPatch(ctx, sentPng, maskPng, patchBmp)
             return finishInpaint(ctx, node, p, photoIn, frame, frameRect, cut, patchBmp)
@@ -2300,7 +2323,7 @@ class SdSampler(
         )
         warnPartialLoras(ctx, p[LORAS])
         val out = when (r) {
-            is Ops.Result.Ok -> r.value
+            is Ops.Result.Ok -> r.value.also { finishedEarly(ctx, it) }
             is Ops.Result.Err -> throw OpFailure("generate", r.code, r.body)
         }
         return out.picture()
@@ -2350,6 +2373,8 @@ class SdSampler(
         maskPng: ByteArray,
         w: Int,
         h: Int,
+        /** ⭐ Anima's ControlNet ([AnimaControl]), at this canvas. Fix faces sends none: the hint describes the whole picture. */
+        control: DepthControl? = null,
     ): android.graphics.Bitmap {
         ctx.say(ctx.text(R.string.run_repainting_marked_area, "repainting the area you marked"))
         // ⚠⚠ The mask is made: let the CPU picture models go before the DiT renders, as a Swap
@@ -2374,10 +2399,11 @@ class SdSampler(
             // ⭐ The node's sampler (GitHub #19) and, since engine ABI 108, its schedule (`euler_karras`, backend 038);
             // an SD id from an old flow is Euler at the backend.
             scheduler = p["scheduler"]?.takeIf { it in ModelCatalog.schedulersFor(family) },
+            control = control,
         )
         warnPartialLoras(ctx, p[LORAS])
         val out = when (r) {
-            is Ops.Result.Ok -> r.value
+            is Ops.Result.Ok -> r.value.also { finishedEarly(ctx, it) }
             is Ops.Result.Err -> throw OpFailure("generate", r.code, r.body)
         }
         return out.picture()
@@ -2558,31 +2584,17 @@ class SdSampler(
             val photo = (inputs["image"] as? Value.Image)?.let { ctx.images.get(it.id) }
             // ⭐ The photo follows the node's crop window; any OTHER control picture
             // its own region ([CTL_X]) — both placed in the render's aspect box ([controlFrame]).
-            val control = if (type == SwapInputs.NONE) null else {
-                (inputs[CONTROL] as? Value.Image)?.let { ctx.images.get(it.id) }
-                    ?: p[CONTROL_IMAGE]?.takeIf { it.isNotBlank() }?.let {
-                        AddObjects.load(android, it)
-                            ?: throw NeedsInput(ctx.text(
-                                R.string.run_controlnet_picture_missing,
-                                "the ControlNet picture can no longer be read. Pick it again",
-                            ))
-                    }
-                    ?: photo
-            }
-            // ⭐ The IP-Adapter reference: the `reference` wire cut by the node's
-            // REF region, letterboxed square ([ipReference]), else the picture
-            // picked on the node (which CLIP centre-crops square).
-            val reference = refWired?.let { r ->
-                val bmp = ctx.images.get(r.id)
-                    ?: throw IllegalStateException("node \"${node.id}\": image ${r.id} is no longer in the store")
-                ipReference(bmp, node, p)
+            val control = controlPicture(ctx, inputs, p, type)
+            // ⭐ The IP-Adapter reference: the `reference` wire, else the picture picked on the node, cut square ([ipReference]).
+            val reference = (refWired?.let { r ->
+                ctx.images.get(r.id) ?: throw IllegalStateException("node \"${node.id}\": image ${r.id} is no longer in the store")
             } ?: refPicked?.let {
                 AddObjects.load(android, it)
                     ?: throw NeedsInput(ctx.text(
                         R.string.run_ip_adapter_picture_missing,
                         "the IP-Adapter picture can no longer be read. Pick it again",
                     ))
-            }
+            })?.let { ipReference(it, node, p) }
             SwapInputs.resolve(
                 android, spec, loras, type,
                 p[CONTROL_STRENGTH]?.toDoubleOrNull() ?: 1.0, control,
@@ -2597,6 +2609,55 @@ class SdSampler(
                 controlReady = node.params[CONTROL_READY] == "true",
             )
         }
+    }
+
+    /** ⭐ The picture the ControlNet reads: the wired one, else the one picked on the node, else the node's own photo. Null with ControlNet off, or with none. */
+    private fun controlPicture(ctx: NodeCtx, inputs: Map<String, Value>, p: Map<String, String>, type: String): android.graphics.Bitmap? {
+        if (type == SwapInputs.NONE) return null
+        (inputs[CONTROL] as? Value.Image)?.let { ctx.images.get(it.id) }?.let { return it }
+        p[CONTROL_IMAGE]?.takeIf { it.isNotBlank() }?.let { uri ->
+            return ctx.android?.let { AddObjects.load(it, uri) } ?: throw NeedsInput(ctx.text(
+                R.string.run_controlnet_picture_missing,
+                "the ControlNet picture can no longer be read. Pick it again",
+            ))
+        }
+        return (inputs["image"] as? Value.Image)?.let { ctx.images.get(it.id) }
+    }
+
+    /** ⭐ Anima's ControlNet ([AnimaControl]): refused by name where it cannot run, the download offered where it is missing. */
+    private fun checkControl(ctx: NodeCtx, node: Node, p: Map<String, String>) {
+        val app = ctx.android ?: return
+        if (!AnimaControl.runsOn(DeviceProbe.caps(), DitRoute.hexAnima(ModelCatalog.byId(p["model"].orEmpty())))) {
+            throw IllegalStateException(ctx.text(R.string.anima_control_needs_chip,
+                "Anima's ControlNet needs an 8 Gen 2 or newer. Set ControlNet to none to render without it"))
+        }
+        if (!ControlNetCatalog.isInstalled(app, AnimaControl.ID)) {
+            throw NeedsDownload(AnimaControl.ID, app.getString(R.string.run_cn_download, "Anima"))
+        }
+    }
+
+    /** ⭐ [picture] as the depth picture the engine is steered by: made at [w] x [h], and [place]d on the canvas when that is another size. */
+    private suspend fun depthControl(ctx: NodeCtx, node: Node, p: Map<String, String>, picture: android.graphics.Bitmap?, hasPhoto: Boolean, w: Int, h: Int, own: OwnBody.Posed? = null, place: (android.graphics.Bitmap) -> android.graphics.Bitmap = { it }): DepthControl {
+        val type = AnimaControl.kind(family, node)
+        picture ?: throw SwapInputs.noPicture(type, ctx.android)
+        ctx.say(ctx.android?.let { SwapInputs.saying(it, type, SwapInputs.isReady(type, picture)) } ?: type)
+        return kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            val hint = SwapInputs.depthHint(ctx.android, picture, type, controlFrame(node, p, hasPhoto), w, h, p[POSE_DETECTOR].orEmpty().ifBlank { SwapInputs.POSE_BODY }, own)
+            if (hint.nobody) ctx.say(ctx.text(R.string.cn_nobody, "No person found in this picture."))
+            DepthControl(ImageStore.encodePng(place(SwapInputs.pictureOf(hint, ctx.android))), p[CONTROL_STRENGTH]?.toDoubleOrNull() ?: AnimaControl.STRENGTH.toDouble(),
+                node.params[CONTROL_END]?.toDoubleOrNull()?.coerceIn(0.0, 1.0) ?: AnimaControl.END)
+        }
+    }
+
+    /** ⭐ "Only masked": the part of the whole frame's [hint] that lies under the cut [rect] (in a [fw] x [fh] frame's pixels), at the hint's own size. */
+    private fun hintInCut(hint: android.graphics.Bitmap, rect: IntArray, fw: Int, fh: Int): android.graphics.Bitmap {
+        if (rect[2] >= fw && rect[3] >= fh) return hint
+        val x = (rect[0] * hint.width / fw).coerceIn(0, hint.width - 1)
+        val y = (rect[1] * hint.height / fh).coerceIn(0, hint.height - 1)
+        val part = android.graphics.Bitmap.createBitmap(
+            hint, x, y, (rect[2] * hint.width / fw).coerceIn(1, hint.width - x), (rect[3] * hint.height / fh).coerceIn(1, hint.height - y),
+        )
+        return android.graphics.Bitmap.createScaledBitmap(part, hint.width, hint.height, true)
     }
 
     /**
@@ -2621,6 +2682,14 @@ class SdSampler(
         if (launch != null) BackendProcess.notKeptForPicture()?.let { ctx.say(it) }
     }
 
+    /** ⭐ [FinishNow]: said in the run log and kept with the picture. ⚠ Never served again from the cache: the settings ask for the whole run. */
+    private fun finishedEarly(ctx: NodeCtx, d: Ops.Decoded) {
+        val (at, of) = d.finished ?: return
+        ctx.dontCache()
+        RunFacts.finishedEarly(at, of)
+        ctx.say(ctx.text(R.string.run_finished_early, "finished early, after step %1\$d of %2\$d", at, of))
+    }
+
     /** ⚠ Pure: the run log's words for [p]. [hexMoss]: only what that runner read. */
     internal fun pictureFacts(p: Map<String, String>, size: Res, wiredPicture: Boolean, hexMoss: Boolean): List<String> =
         HexMossKnobs.told(p, hexMoss).let { t ->
@@ -2630,15 +2699,44 @@ class SdSampler(
             )
         }
 
-    /** ⭐ A reference on Anima: refused by name on a chip that cannot run it, the download offered where it is missing ([SnapRef]). */
+    /** ⭐ A picture wired to a model that makes pictures from a prompt alone on this chip ([ModelSpec.textOnlyOn]): refused by name, whatever wired it. */
+    private fun checkTextOnly(ctx: NodeCtx, p: Map<String, String>, picture: Boolean) {
+        val caps = DeviceProbe.caps()
+        val spec = ModelCatalog.byId(p["model"].orEmpty())?.takeIf { picture && it.textOnlyOn(caps) } ?: return
+        throw IllegalStateException(ctx.text(
+            R.string.text_only_here, "%1\$s works from a prompt alone on the %2\$s. Remove the picture, or choose another model",
+            spec.label, DeviceProbe.chipName(caps.soc),
+        ))
+    }
+
+    /** ⭐ A character reference: refused by name on a chip that cannot run it, the download offered where it is missing ([SnapRef]). */
     private fun checkSnapRef(ctx: NodeCtx, node: Node, p: Map<String, String>) {
         val app = ctx.android ?: return
-        if (!SnapRef.runsOn(DeviceProbe.caps(), DitRoute.hexAnima(ModelCatalog.byId(p["model"].orEmpty())))) {
-            throw IllegalStateException(ctx.text(R.string.snapref_needs_chip, "A character reference on Anima needs an 8 Gen 2 or newer. Remove the reference picture to render without it"))
+        if (!SnapRef.runsOn(DeviceProbe.caps(), DitRoute.hexAnima(ModelCatalog.byId(p["model"].orEmpty())), family)) {
+            throw IllegalStateException(
+                if (family == Family.MOSS) ctx.text(R.string.snapref_moss_needs_chip, "A character reference on MOSS-Image needs an 8 Elite or newer. Remove the reference picture to render without it")
+                else ctx.text(R.string.snapref_needs_chip, "A character reference on Anima needs an 8 Gen 2 or newer. Remove the reference picture to render without it"),
+            )
         }
         if (!SnapRef.isInstalledFor(app, family, inpaint, node)) {
-            throw NeedsDownload(NeedsDownload.SNAPREF, "node \"${node.id}\": ${SnapRef.LABEL} is not installed (Models, Tools)")
+            throw NeedsDownload(SnapRef.tool(family), "node \"${node.id}\": ${SnapRef.label(family)} is not installed (Models, Tools)")
         }
+    }
+
+    /** The cut kept for [picture], made before the engine started. ⭐ A picture this same run drew is cut here, where there is room beside the engine. */
+    private fun characterCut(app: android.content.Context?, picture: android.graphics.Bitmap): android.graphics.Bitmap? {
+        val cutout = com.abrah.nightmare.segment.Cutout
+        if (app == null || !MossSnapRef.wantsCut(app, picture) || !cutout.isInstalled(app) || !cutout.hasRoom(app)) return com.abrah.nightmare.segment.SubjectMatte.cached(app, picture)
+        return try { cutout.matteFor(app, picture) } catch (e: Exception) { RunFacts.engineLine("[ref] not cut out: ${e.message}"); null }
+    }
+
+    /** ⭐ MOSS's character picture as it goes to the engine, its cut-out written where the engine reads it ([MossSnapRef]). */
+    private fun mossReference(ctx: NodeCtx, picture: android.graphics.Bitmap, p: Map<String, String>): ByteArray {
+        val app = ctx.android
+        val sent = MossSnapRef.sent(picture, characterCut(app, picture)) { referenceRegion(it, p, "reference") }
+        if (app != null) MossSnapRef.writeMask(MossSnapRef.maskFile(app), sent.keep, sent.picture.width, sent.picture.height)
+        RunFacts.engineLine("[ref] character ${sent.picture.width}x${sent.picture.height}, ${sent.keep?.let { k -> "${k.count { (it.toInt() and 0xFF) >= 128 } * 100L / k.size} % of it kept" } ?: "not cut out"}")
+        return ImageStore.encodePng(sent.picture)
     }
 
     private suspend fun runDit(
@@ -2652,10 +2750,12 @@ class SdSampler(
         h0: Int,
         /** ⭐ Images 3 and 4 ([EXTRA_REFS]) or a second character ([SnapRef.SECOND]), in order. */
         extraRefs: List<Value.Image> = emptyList(),
+        /** ⭐ The picture Anima's ControlNet is steered by ([AnimaControl]), as chosen: its hint is made here, at the canvas. */
+        control: android.graphics.Bitmap? = null,
     ): Value {
         // ⚠ [ModelCatalog.ditSnap], not a local copy: the size control offers
         // only grid values and this must agree with it ([ModelCatalog.DIT_STEP]).
-        // ⭐ A [ModelSpec.fixedSizes] model (Iris) takes its listed size nearest the request instead:
+        // ⭐ A [ModelSpec.fixedSizes] model takes its listed size nearest the request instead:
         // the grid would turn 752 into 768, a size it was never trained at.
         val fixed = ModelCatalog.byId(p["model"].orEmpty())?.takeIf { it.fixedSizes }
         val kept = fixed?.let { ModelCatalog.keptSize(it, w0, h0) }
@@ -2716,6 +2816,8 @@ class SdSampler(
                 ?: throw IllegalStateException(
                     "node \"${node.id}\": reference image ${it.id} is no longer in the store"
                 )
+            // ⭐ MOSS keeps only the character of it: the cut-out goes beside the picture ([MossSnapRef.sent]).
+            if (family == Family.MOSS && SnapRef.wired(family, inpaint, node)) return@let mossReference(ctx, bmp, p)
             val region = referenceRegion(bmp, p, "reference")
             // ⭐ …then bounded, if the node asks for it. Default [REF_ORIGINAL]
             // sends the region exactly as it is.
@@ -2757,7 +2859,7 @@ class SdSampler(
                     else "(a reference is encoded at the CANVAS, not at its own size)"
             )
         }
-        val inputs2 = SnapRef.takes(family, inpaint)
+        val inputs2 = SnapRef.takesMore(family, inpaint)
         val extraPngs = extraRefs.mapIndexed { i, r ->
             val bmp = ctx.images.get(r.id)
                 ?: throw IllegalStateException("node \"${node.id}\": reference image ${r.id} is no longer in the store")
@@ -2805,13 +2907,38 @@ class SdSampler(
         if (matte && png == null) {
             throw IllegalArgumentException(ctx.text(R.string.run_matte_needs_photo, "node \"%1\$s\": wire in a photo to remove its background", node.id))
         }
+        val loras = ditLoras(ctx, p[LORAS], ModelCatalog.byId(p["model"].orEmpty()) ?: defaultSpec())
+        val scheduler = p["scheduler"]?.takeIf { it in ModelCatalog.schedulersFor(family) }
+        // ⭐ The person drawn once and measured first ([OwnBody]), in the engine as it is.
+        val own = if (!OwnBody.on(family, inpaint, node)) null else {
+            val person = OwnBody.key(p, prompt, w, h, references)
+            OwnBody.posed(ctx, control, p, person, prompt.positive) { text, seed, steps, onProgress ->
+                PictureModels.releaseAll()
+                val r = ctx.host.generate(
+                    prompt = text, negative = prompt.negative, steps = steps, cfg = p["cfg"]?.toDoubleOrNull() ?: 1.0, seed = seed, width = w, height = h, imagePng = null, denoise = 1.0,
+                    referencePngs = references, loras = loras, onProgress = onProgress, scheduler = scheduler,
+                )
+                when (r) {
+                    is Ops.Result.Ok -> r.value.picture() ?: throw IllegalStateException("node \"${node.id}\": the engine's picture would not decode")
+                    is Ops.Result.Err -> throw OpFailure("generate", r.code, r.body)
+                }
+            }.also { RunFacts.person(person, plain = it == null) }
+        }
+        // ⭐ Before the picture models are let go: this may need one of them.
+        val steered = if (AnimaControl.on(family, node)) depthControl(ctx, node, p, control, photo != null, w, h, own) else null
+        val front = own?.pose?.takeIf { PoseWords.OWN_BODY } ?: control?.takeIf { PoseWords.PLAIN && own == null && steered != null }?.let { com.abrah.nightmare.pose.ReadyPose.of(it) }
+        val text = front?.let { PoseWords.facing(prompt.positive, it) } ?: prompt.positive
+        if (text != prompt.positive) {
+            RunFacts.wordsAdded(PoseWords.WORDS)
+            ctx.say(ctx.text(R.string.run_words_added, "added to the prompt: %1\$s", PoseWords.WORDS))
+        }
         // ⚠ The same release as [runDitMasked]: a DiT checkpoint needs the RAM more than a warm model.
         PictureModels.releaseAll()
         // ⚠ A matte within a megapixel whatever the canvas ([Matte.renderSize]): above it RMBG 3.0 breaks. The engine
         // resizes the picture to it, and [matteCut] scales the matte back to the photo.
         val (rw, rh) = if (matte) Matte.renderSize(w, h, ModelCatalog.ditMax(family)) else w to h
         val r = ctx.host.generate(
-            prompt = if (matte) Matte.INSTRUCTION else prompt.positive,
+            prompt = if (matte) Matte.INSTRUCTION else text,
             negative = if (matte) "" else prompt.negative,
             steps = p["steps"]?.toIntOrNull() ?: 4,
             cfg = p["cfg"]?.toDoubleOrNull() ?: 1.0,
@@ -2821,14 +2948,15 @@ class SdSampler(
             imagePng = png.takeUnless { photoAsRef },
             denoise = denoise,
             referencePngs = references,
-            loras = ditLoras(ctx, p[LORAS], ModelCatalog.byId(p["model"].orEmpty()) ?: defaultSpec()),
+            loras = loras,
             onProgress = ctx.onProgress,
             // ⭐ The node's sampler (GitHub #19) and, since engine ABI 108, its schedule (`euler_karras`, backend 038);
             // an SD id from an old flow is Euler at the backend.
-            scheduler = p["scheduler"]?.takeIf { it in ModelCatalog.schedulersFor(family) },
+            scheduler = scheduler,
+            control = steered,
         )
         val out = when (r) {
-            is Ops.Result.Ok -> r.value
+            is Ops.Result.Ok -> r.value.also { finishedEarly(ctx, it) }
             is Ops.Result.Err -> throw OpFailure("generate", r.code, r.body)
         }
         val t0 = System.nanoTime()
@@ -2909,7 +3037,7 @@ class SdSampler(
             return img
         }
         ctx.say(ctx.text(R.string.run_hires_upscaling, "hires fix: upscaling ×2"))
-        val big = UpscaleNode.upscaleTo(ctx, node.id, img, upscaler, 2)
+        val big = UpscaleNode.upscaleTo(ctx, node.id, img, upscaler, 2, quick = true)
         val native = spec.native
         val square = ContextKey(ModelCatalog.backendTypeOf(spec.id), spec.id, native.width, native.height)
         if (backendContextKey(node) != square && ctx.switchKey?.invoke(square) != true) {
@@ -2974,7 +3102,7 @@ class SdSampler(
             return img
         }
         ctx.say(ctx.text(R.string.run_enlarging, "enlarging ×2"))
-        return UpscaleNode.upscaleTo(ctx, node.id, img, upscaler, 2)
+        return UpscaleNode.upscaleTo(ctx, node.id, img, upscaler, 2, quick = true)
     }
 
     private fun keepPhotoOnly(ctx: NodeCtx, node: Node, p: Map<String, String>, img: Value.Image): Value.Image {
@@ -3037,10 +3165,13 @@ class SdSampler(
         is Ops.Result.Err -> throw OpFailure("vae_encode", r.code, r.body)
     }
 
-    /** ⭐ The node's variation seed, or null when its strength is 0 (the plain seed, bit for bit). */
+    /**
+     * ⭐ The node's variation seed, or null when its strength is 0 (the plain seed, bit for bit). ⚠ Read as the seed is ([seedOf]): a
+     * number past 2^31 or with a space was 0, the same picture for all of them. A 0 was rolled before this ([rollsVariationSeed]).
+     */
     private fun variationOf(p: Map<String, String>): Ops.Variation? {
         val strength = p[SUBSEED_STRENGTH]?.toDoubleOrNull()?.takeIf { it > 0.0 } ?: return null
-        return Ops.Variation(p[SUBSEED]?.toIntOrNull() ?: 0, strength.coerceAtMost(1.0))
+        return Ops.Variation(seedOf(p[SUBSEED]), strength.coerceAtMost(1.0))
     }
 
     private suspend fun sample(

@@ -3,11 +3,12 @@ package com.abrah.nightmare.ui
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.FilledIconButton
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonColors
@@ -22,7 +23,9 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.graphics.Shape
@@ -32,6 +35,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -44,6 +48,8 @@ import kotlinx.coroutines.delay
  * Every icon button in the app is a [HintIconButton], [HintFilledIconButton] or [HintFilterChip], and anything else that is
  * only an icon calls [iconHint] and [IconHintBubble]. ⚠ Never Material's own: `IconHintTest` reads the source and fails on one.
  * [text] is also the screen reader's, so an icon inside has `contentDescription = null`.
+ * ⭐ The one exception is a button whose hold opens its settings ([HintIconButton]'s `onHold`, the prompt's sparkle): the window
+ * says the hint as its title, and a screen reader gets the hold as a named action.
  */
 @Stable
 class IconHint(val text: String) {
@@ -55,9 +61,13 @@ class IconHint(val text: String) {
 fun rememberIconHint(text: String): IconHint = remember(text) { IconHint(text) }
 
 /** ⚠ Goes BEFORE the clickable: it watches the finger first, and takes the release after a hold so that it presses nothing. */
-fun Modifier.iconHint(hint: IconHint): Modifier = composed {
+fun Modifier.iconHint(hint: IconHint, onHold: (() -> Unit)? = null, holdLabel: String? = null): Modifier = composed {
     val haptic = LocalHapticFeedback.current
-    semantics { contentDescription = hint.text }.pointerInput(hint) {
+    val hold = rememberUpdatedState(onHold)
+    semantics {
+        contentDescription = hint.text
+        if (onHold != null) onLongClick(holdLabel) { onHold(); true }
+    }.pointerInput(hint) {
         awaitEachGesture {
             awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
             // ⚠ A scroll or a drag that takes the finger ends the wait, as a lift does.
@@ -66,8 +76,8 @@ fun Modifier.iconHint(hint: IconHint): Modifier = composed {
             }
             if (ended != null) return@awaitEachGesture
             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-            hint.held = true
-            hint.shown = true
+            val opens = hold.value
+            if (opens != null) opens() else { hint.held = true; hint.shown = true }
             try {
                 do {
                     val e = awaitPointerEvent(PointerEventPass.Initial)
@@ -124,10 +134,17 @@ fun HintIconButton(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     colors: IconButtonColors = IconButtonDefaults.iconButtonColors(),
+    /** ⭐ What a hold opens in place of the hint's bubble; [holdLabel] names it for a screen reader. */
+    onHold: (() -> Unit)? = null,
+    holdLabel: String? = null,
     content: @Composable () -> Unit,
 ) {
     val h = rememberIconHint(hint)
-    OwnTarget { IconButton(onClick, modifier.iconTarget().iconHint(h), enabled, colors) { content(); IconHintBubble(h) } }
+    val m = modifier.iconTarget().iconHint(h, onHold, holdLabel)
+    OwnTarget {
+        if (LocalMaterial3.current) IconButton(onClick, IconButtonDefaults.shapes(), m, enabled, colors) { content(); IconHintBubble(h) }
+        else IconButton(onClick, m, enabled, colors) { content(); IconHintBubble(h) }
+    }
 }
 
 @Composable
@@ -141,7 +158,12 @@ fun HintFilledIconButton(
     content: @Composable () -> Unit,
 ) {
     val h = rememberIconHint(hint)
-    OwnTarget { FilledIconButton(onClick, modifier.iconTarget().iconHint(h), enabled, shape, colors) { content(); IconHintBubble(h) } }
+    val m = modifier.iconTarget().iconHint(h)
+    OwnTarget {
+        if (LocalMaterial3.current) FilledIconButton(onClick, IconButtonDefaults.shapes(shape = shape), m, enabled, colors) { content(); IconHintBubble(h) }
+        // ⚠ The greyed-out fill by name, as [StudioButton]'s: material3 1.5 made it fainter.
+        else FilledIconButton(onClick, m, enabled, shape, colors.copy(disabledContainerColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f))) { content(); IconHintBubble(h) }
+    }
 }
 
 /** ⭐ A tool chip whose label is only an icon (the mask, object and drawing tools). */
@@ -156,5 +178,9 @@ fun HintFilterChip(
     shape: Shape = FilterChipDefaults.shape,
 ) {
     val h = rememberIconHint(hint)
-    FilterChip(selected, onClick, label = { label(); IconHintBubble(h) }, modifier = modifier.iconHint(h), enabled = enabled, shape = shape)
+    // ⚠ As tall as the chip: the bubble stands over this row, and since material3 1.5 a chip's label is only as tall as its icon.
+    val body = @Composable {
+        Row(Modifier.heightIn(min = FilterChipDefaults.Height), verticalAlignment = Alignment.CenterVertically) { label(); IconHintBubble(h) }
+    }
+    StudioFilterChip(selected, onClick, label = body, modifier = modifier.iconHint(h), enabled = enabled, shape = shape)
 }

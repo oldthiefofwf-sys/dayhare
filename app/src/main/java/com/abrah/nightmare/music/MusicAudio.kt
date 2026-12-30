@@ -73,7 +73,17 @@ object MusicAudio {
         val cover: String = "",
         /** ⭐ ACE-Music V1 Flash ([MusicModel.FLASH_FILE]): it plans tempo, key and structure itself. */
         val flash: Boolean = false,
+        /** ⭐ Flash writes a score (ABC) before the notes and sings from it: `generate_score`. Slower, and off in the engine and in ComfyUI. */
+        val flashScore: Boolean = false,
+        /** ⭐ Flash's `sampler_mode`, "ab3" (the engine's own, also for "") or "euler". */
+        val flashSampler: String = "",
     )
+
+    /** ⚠ The most characters Flash's description and lyrics may have together: the engine refuses a prompt of over 4096, headings included. */
+    const val FLASH_TEXT_MAX = 4070
+
+    /** The sampler Flash runs on by itself. */
+    const val FLASH_SAMPLER = "ab3"
 
     /**
      * ⭐⭐ Where each part of Flash runs (flash-ci's `exec_plan`, `docs/MUSIC.md` §10): the LM's layers on HTP0 with its
@@ -91,7 +101,8 @@ object MusicAudio {
     /**
      * ⚠ Pure: audio.cpp's CLI arguments for one Flash song into [out] (a WAV): the description, the length, the steps,
      * the seed and the lyrics (none for an instrumental: the engine then sings "[Instrumental]"), the best device (HTP0)
-     * with [flashExecPlan], its parts loaded one after another (patch 003). No tempo, key or score: Flash plans them itself and its request has no field for them.
+     * with [flashExecPlan], its parts loaded one after another (patch 003). No tempo or key: Flash plans them itself and its request has no field for them. ⚠ Nor for
+     * a score of one's own: at the commit the engine is built from (e6f39a4e) it writes one ([Request.flashScore]) and reads none.
      */
     fun flashArgs(r: Request, model: String, out: String, threads: Int, lmOnCpu: Boolean = false): List<String> = buildList {
         add("--task"); add("gen")
@@ -102,6 +113,8 @@ object MusicAudio {
         add("--request-option"); add("num_inference_steps=${r.steps.coerceIn(1, STEPS_MAX)}")
         val words = r.lyrics.trim()
         if (words.isNotEmpty() && words != INSTRUMENTAL) { add("--request-option"); add("lyrics=$words") }
+        if (r.flashScore) { add("--request-option"); add("generate_score=true") }
+        if (r.flashSampler.isNotEmpty() && r.flashSampler != FLASH_SAMPLER) { add("--request-option"); add("sampler_mode=${r.flashSampler}") }
         // ⚠ The engine's seed is a u32.
         add("--seed"); add((r.seed and 0xFFFF_FFFFL).toString())
         add("--backend"); add("best")

@@ -1,12 +1,14 @@
 package com.abrah.nightmare
 
+import androidx.compose.foundation.background
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.luminance
 import com.abrah.nightmare.ui.LibraryScreen
 import com.abrah.nightmare.ui.LibraryTab
 import com.abrah.nightmare.ui.ModelRow
 import com.abrah.nightmare.ui.ModelsScreen
 import com.abrah.nightmare.ui.NightmareTheme
-import com.github.takahirom.roborazzi.captureRoboImage
 import androidx.compose.ui.graphics.asImageBitmap
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -38,19 +40,31 @@ open class ModelsScreenshotTest {
      * window insets any more. A golden of the bare body would pin a composition
      * no user can reach — and would not have caught the header at all.
      */
+    /**
+     * ⚠ The library leaves its background to the sheet it lies on ([com.abrah.nightmare.ui.PullDownSheet]); in light, dark headings
+     * vanished on the test window's own dark one. The dark pictures stay as they were.
+     */
+    @Composable
+    private fun OnItsSheet(content: @Composable () -> Unit) {
+        val scheme = androidx.compose.material3.MaterialTheme.colorScheme
+        if (scheme.surface.luminance() < 0.5f) content()
+        else androidx.compose.foundation.layout.Box(Modifier.background(scheme.surfaceContainerLow)) { content() }
+    }
+
     private fun shoot(
         name: String,
         tab: LibraryTab = LibraryTab.MODELS,
+        dark: Boolean = true,
         body: @Composable () -> Unit,
     ) {
-        captureRoboImage(filePath = com.abrah.nightmare.goldenPath(this, name)) {
-            NightmareTheme(darkTheme = true) {
-                LibraryScreen(
+        drawGolden(filePath = com.abrah.nightmare.goldenPath(this, name)) {
+            NightmareTheme(darkTheme = dark) {
+                OnItsSheet { LibraryScreen(
                     tab = tab,
                     onTab = {},
                     models = { if (tab == LibraryTab.MODELS) body() },
                     flows = { if (tab == LibraryTab.FLOWS) body() },
-                )
+                ) }
             }
         }
     }
@@ -119,6 +133,28 @@ open class ModelsScreenshotTest {
             rows = emptyList(), busy = false, error = null,
             onInstall = {}, onCancel = {}, onDelete = {}, onSelect = {},
             snapRef = com.abrah.nightmare.ui.ToolRow(SnapRef.LABEL, SnapRef.BYTES, installed = false),
+            initialKind = com.abrah.nightmare.ui.ModelKind.TOOLS,
+        )
+    }
+
+    /** ⭐ The quick background remover's card. */
+    @Test
+    fun cutoutCard() = shoot("models-cutout") {
+        ModelsScreen(
+            rows = emptyList(), busy = false, error = null,
+            onInstall = {}, onCancel = {}, onDelete = {}, onSelect = {},
+            cutout = com.abrah.nightmare.ui.ToolRow(com.abrah.nightmare.segment.Cutout.LABEL, com.abrah.nightmare.segment.Cutout.BYTES, installed = false),
+            initialKind = com.abrah.nightmare.ui.ModelKind.TOOLS,
+        )
+    }
+
+    /** ⭐ …and MOSS-Image's: what it is once converted, beside the download's size. */
+    @Test
+    fun mossSnapRefCard() = shoot("models-snapref-moss") {
+        ModelsScreen(
+            rows = emptyList(), busy = false, error = null,
+            onInstall = {}, onCancel = {}, onDelete = {}, onSelect = {},
+            mossSnapRef = com.abrah.nightmare.ui.ToolRow(MossSnapRef.LABEL, MossSnapRef.BYTES, installed = false),
             initialKind = com.abrah.nightmare.ui.ModelKind.TOOLS,
         )
     }
@@ -349,6 +385,22 @@ open class ModelsScreenshotTest {
         )
     }
 
+    /** ⭐ MiniMax H3 with its older file ([ModelSpec.updateBytes]): works, and offers the newer one. */
+    @Test
+    fun videoModelWithAnUpdate() = shoot("models-video-update") {
+        val h3 = ModelCatalog.MINIMAX_H3
+        ModelsScreen(
+            rows = emptyList(), busy = false, error = null,
+            onInstall = {}, onCancel = {}, onDelete = {}, onSelect = {},
+            wans = listOf(
+                com.abrah.nightmare.ui.ModelRow(
+                    spec = h3, build = h3.best, installed = true, selected = false,
+                    onDisk = h3.builds[1].bytes, updateBytes = ModelCatalog.H3_TURBO_DIT_BYTES,
+                ),
+            ),
+        )
+    }
+
     /** A failed install has to say why — "size mismatch" is the common one. */
     @Test
     fun withAnError() = shoot("models-error") {
@@ -377,7 +429,12 @@ open class ModelsScreenshotTest {
      * blaming the phone for a truncated zip.
      */
     @Test
-    fun importedModelsAndTheImportCard() = shoot("models-imported") {
+    fun importedModelsAndTheImportCard() = imported("models-imported", dark = true)
+
+    @Test
+    fun theImportCardInLight() = imported("models-imported-light", dark = false)
+
+    private fun imported(name: String, dark: Boolean) = shoot(name, dark = dark) {
         val custom = listOf(
             ModelRow(
                 spec = customSpec("my-sd15-mix", Family.SD15),
@@ -532,9 +589,9 @@ open class ModelsScreenshotTest {
             )
         }
         val thumbs = items.associate { it.id to pic(colours[items.indexOf(it) % colours.size]) }
-        captureRoboImage(filePath = com.abrah.nightmare.goldenPath(this, name)) {
+        drawGolden(filePath = com.abrah.nightmare.goldenPath(this, name)) {
             NightmareTheme(darkTheme = true) {
-                LibraryScreen(
+                OnItsSheet { LibraryScreen(
                     tab = LibraryTab.RESULTS, onTab = {},
                     models = {}, flows = {},
                     results = {
@@ -547,7 +604,7 @@ open class ModelsScreenshotTest {
                             selected = selected,
                         )
                     },
-                )
+                ) }
             }
         }
     }

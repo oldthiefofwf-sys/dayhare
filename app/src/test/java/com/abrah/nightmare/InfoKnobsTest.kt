@@ -4,11 +4,13 @@ import com.abrah.nightmare.InfoKnobs.Facts
 import com.abrah.nightmare.InfoKnobs.Row
 import com.abrah.nightmare.detail.Detailer
 import com.abrah.nightmare.music.MusicNode
+import com.abrah.nightmare.npu.H3Node
 import com.abrah.nightmare.npu.VideoSampleNode
 import com.abrah.nightmare.npu.WanParts
 import com.abrah.nightmare.npu.WanVideoNode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -76,6 +78,10 @@ class InfoKnobsTest {
             val r = rows(SdSampler.SD15_SWAP, mapOf(SdSampler.CONTROLNET to cn, SdSampler.POSE_DETECTOR to SwapInputs.POSE_WHOLE))
             assertEquals(cn, listed, SdSampler.POSE_DETECTOR in r)
         }
+        // ⭐ A ready pose was read by nobody.
+        val posed = rows(SdSampler.SD15_SWAP, mapOf(SdSampler.CONTROLNET to SwapInputs.OPENPOSE), Facts(readyPose = true))
+        assertFalse(SdSampler.POSE_DETECTOR in posed)
+        assertTrue(SdSampler.CONTROLNET in posed)
     }
 
     @Test
@@ -138,6 +144,10 @@ class InfoKnobsTest {
             Row.Switch(false),
             rows(WanVideoNode, mapOf(WanParts.KEEP_COLOURS to "false"), Facts(image = true, colours = true))[WanParts.KEEP_COLOURS],
         )
+        // Parts that went on from each other's latents: the switch did nothing. The parts themselves are still said.
+        val wentOn = rows(H3Node, mapOf(WanParts.PARTS to "3"), Facts(colours = true, wentOn = true))
+        assertFalse(WanParts.KEEP_COLOURS in wentOn)
+        assertEquals(Row.Value("3"), wentOn[WanParts.PARTS])
         // The Cover when a Score is typed in (the Score wins).
         val scored = rows(MusicNode, mapOf(MusicNode.MODEL to MusicNode.YUE, MusicNode.SCORE to "X:1", MusicNode.COVER to "content://a"))
         assertFalse(MusicNode.COVER in scored)

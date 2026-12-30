@@ -47,6 +47,7 @@ section shows **Allow access**. Tailscale and apps on the phone itself work with
 | `GET /tools` | the chat's tools as function schemas, see [below](#the-chats-tools) |
 | `POST /tools/<name>` | calls one, with its arguments as the JSON body |
 | `POST /cancel` | stops the API's render, or its LoRA download |
+| `POST /describe` | asks the phone's vision model about a picture ([below](#asking-about-a-picture)); `POST /vlm` is the same call |
 
 ## Apps that speak Automatic1111's API
 
@@ -62,6 +63,8 @@ name; it goes as HTTP Basic). An app with no password field takes `http://<phone
 | `GET /sdapi/v1/samplers` | the sampler names |
 | `GET /sdapi/v1/loras` | the installed LoRAs, by the name a `<lora:name:0.8>` in the prompt takes |
 | `GET /sdapi/v1/progress` | how far the current picture is: `progress`, `eta_relative` (seconds), and `state` with the step and, as `job`, the run |
+| `POST /sdapi/v1/interrupt` | stops what is being drawn, as `POST /cancel` |
+| `POST /sdapi/v1/skip` | **Finish now**: the picture ends after the step that runs and is kept, the rest of a batch goes on. DiT models only (Krea 2, Anima, FLUX.2 …); nothing happens on SD 1.5 and SDXL |
 
 The app's own defaults are not errors here: a sampler the model does not have keeps the model's own, and
 a size becomes the nearest one the model renders (SDXL and Anima: the nearest shape). `info` says what ran, and its
@@ -86,7 +89,7 @@ the picture is made by the app's own engine.
 
 **What works.** About 150 of ComfyUI's built-in nodes: the loaders (checkpoint, or diffusion model, CLIP and VAE one by one), LoRAs,
 the prompt nodes, `KSampler` and the custom samplers, image to image, inpainting and outpainting, reference pictures, ControlNet on the
-SD 1.5 Swap and SDXL Swap models, upscaling, and the nodes that crop, scale and join pictures and masks. Video with Wan 2.2 (5B, 14B image to video, Fun Control) and
+SD 1.5 Swap and SDXL Swap models and, by depth or pose, on Anima, upscaling, background removal, and the nodes that crop, scale and join pictures and masks. Video with Wan 2.2 (5B, 14B image to video, Fun Control) and
 MiniMax H3 (`Wan22ImageToVideoLatent`, `WanImageToVideo`, `Wan22FunControlToVideo`, `MiniMaxH3ImageToVideo`, … into `CreateVideo` and
 `SaveVideo`), and songs with ACE-Step 1.5. `GET /object_info` is the list.
 
@@ -127,7 +130,7 @@ What you can set:
 - **`model`**: every generate node switches to it, with its steps, CFG and scheduler.
 - **`prompt`**, **`negative`**: every prompt node.
 - **`seed`**, **`subseed`**, **`subseed_strength`**, **`steps`**, **`cfg`**, **`denoise`**, **`scheduler`**, **`width`**, **`height`**, **`aspect`**, **`loras`**: every image or inpaint node that has the setting. For a video or music node use `params`, as in `{"video": {"seed": "42"}}` (`GET /flows/<id>` gives the node's name).
-- **`params`**: any setting of any node: `{"generate": {"controlnet": "canny"}}`. A frame is `x`, `y`, `w`, `h`
+- **`params`**: any setting of any node: `{"generate": {"controlnet": "canny"}}`. `"keep_body": "true"` with a ready pose on Anima keeps the person's own build. A frame is `x`, `y`, `w`, `h`
   as fractions of the picture, and may hang off it: `{"inpaint": {"x": "-0.2", "y": "-0.2", "w": "1.4", "h": "1.4"}}`
   outpaints a border all round (the editor stops at about 1.41 times the picture per side). On the DiT models
   (FLUX.2, Z-Image, MOSS-Image and the rest) a frame sent without `width` / `height` renders in the frame's shape
@@ -229,3 +232,34 @@ off, is a no (`403`). The program that calls cannot answer for you.
 
 `"stream": true` on `run` and `download_lora` sends server-sent events: the render's as on `/run`, a download's
 `progress`, then `done` or `error`. One LoRA downloads at a time. `"wait"` works on both, with an id for `run_status`.
+
+## Asking about a picture
+
+`POST /describe` puts a question about a picture to Qwen3-VL 4B, the model behind **Describe**, and answers with text.
+Download it in the app first (**Models → Tools**); the API never starts a download.
+
+```sh
+curl -H "Authorization: Bearer $TOKEN" -X POST http://192.168.0.4:8821/describe -d '{
+  "image": "/results/<run>/output.png",
+  "prompt": "Is the face sharp, and how many fingers does each hand show?",
+  "max_tokens": 200
+}'
+```
+
+The answer is `{"text": "…", "ms": 1830}`.
+
+- **`image`**: a PNG or JPEG in base64, or the `url` of a result picture of this API, so it need not be downloaded and sent back.
+  A clip is not read: send one of its frames.
+- **`prompt`**: your question; or **`style`**: what Describe writes, `prose`, `tags`, `layout` (MOSS-Image) or `flaws` (a negative prompt). One of the two.
+- **`max_tokens`**: the longest answer, 1 to 1024. A question gets 256 unless you say otherwise.
+- **`unload`**: `true` ends the model after this answer, which frees about 4 GB for the next render. Otherwise it stays loaded for 90 seconds.
+
+| answer | why |
+|---|---|
+| `400` | the body, the prompt or the picture cannot be used; the sentence says what is wrong |
+| `401` | no token, or a wrong one |
+| `404` | no such result |
+| `409` | not now: a picture or a song is being made and there is no memory for both, or another answer is being written. Try again later |
+| `503` | the model is not installed, or cannot run on this phone |
+
+A `/run` that arrives while an answer is being written waits for it, then renders.

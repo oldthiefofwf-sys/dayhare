@@ -36,15 +36,6 @@ class NoHmxChipTest {
         assertFalse(zit.noHmxOn(caps("SM8550")))
     }
 
-    @Test
-    fun irisKeepsHmxButIsOfferedTheTest() {
-        // ⚠ Iris ABORTS with HMX off (BF16 rows, `dsp-rsp NO-SUPPORT`): it keeps HMX, and gets the test.
-        val iris = ModelCatalog.byId("iris_3b_turbo")!!
-        assertFalse(iris.noHmxOn(caps("SM8735")))
-        assertTrue(iris.npuTestOn(caps("SM8735")))
-        assertFalse(iris.npuTestOn(caps("SM8550")))
-    }
-
     /**
      * ⭐ Wan 2.2 Turbo and Fun Control on the 8s chips since 1.6.471 (engine `wan212`): INT8 alone, decode on the NPU. The controls
      * stay as they were: the 8 Gen 1 has its own runner for Turbo alone ([HexWanTest]), the 8 Gen 3 on fp16, the other video models not offered on an 8s.
@@ -178,18 +169,18 @@ class NoHmxChipTest {
         }
     }
 
-    /** ⭐ Wan and MOSS run on all of v73, so every phone reads "8 Gen 2+"; the 14B still reads "8 Gen 3+". */
+    /** ⭐ Wan and MOSS run on all of v73, and on the 8 Gen 1 by its own route, so a newer phone reads "8 Gen 1+"; the 14B still reads "8 Gen 3+". */
     @Test
     fun theBadgeSays8Gen2WhereAllOfV73Runs() {
         val s = caps("SM8635")
         val gen3 = DeviceProbe.Caps(arch = 75, vtcmMb = 8, measured = true, soc = "SM8650")
         val wan = com.abrah.nightmare.canvas.RECIPES.first { it.id == com.abrah.nightmare.canvas.I2V }
-        assertEquals("8 Gen 2+", com.abrah.nightmare.ui.flowChipLabel(wan, s))
-        assertEquals("8 Gen 2+", com.abrah.nightmare.ui.flowChipLabel(wan, gen3))
+        assertEquals("8 Gen 1+", com.abrah.nightmare.ui.flowChipLabel(wan, s))
+        assertEquals("8 Gen 1+", com.abrah.nightmare.ui.flowChipLabel(wan, gen3))
         val moss = ModelCatalog.all.first { it.family == Family.MOSS && it.buildFor(s) != null }
         assertEquals("8 Gen 2+", com.abrah.nightmare.ui.modelChipLabel(moss, s))
         assertEquals("8 Gen 2+", com.abrah.nightmare.ui.modelChipLabel(moss, gen3))
-        assertEquals("8 Gen 2+", com.abrah.nightmare.ui.modelChipLabel(ModelCatalog.WAN22, s))
+        assertEquals("8 Gen 1+", com.abrah.nightmare.ui.modelChipLabel(ModelCatalog.WAN22, s))
         assertEquals("8 Gen 3+", com.abrah.nightmare.ui.modelChipLabel(ModelCatalog.WAN22_A14B_I2V, s))
     }
 
@@ -207,34 +198,6 @@ class NoHmxChipTest {
         assertFalse("the control: 5 s at 704p does not", wan.fitsPhone(1280, 704, 121, 0, ram, 73))
     }
 
-    @Test
-    fun irisIsNotOfferedOnTheTwoSChips() {
-        // ⭐ Noise in every leg of an 8s Gen 4's ⋮ Test the NPU, and an abort with HMX off: no build there.
-        val iris = ModelCatalog.byId("iris_3b_turbo")!!
-        assertTrue(iris.chipBlocked(caps("SM8735")))
-        assertTrue(iris.chipBlocked(caps("SM8635")))
-        assertNull(iris.buildFor(caps("SM8735")))
-        // ⭐ The 7 Gen 4's fp16 is wrong too: refused, but nobody has run Iris there, so it says what is missing and not "every test gave noise".
-        assertNull(iris.buildFor(caps("SM7750")))
-        assertTrue(iris.fp16Refused(caps("SM7750")))
-        for (soc in listOf("SM8735", "SM8635", "SM8550", "SM7675")) assertFalse(soc, iris.fp16Refused(caps(soc)))
-        // ⚠ Iris is no QNN context: a 7+ Gen 3 is offered it as before, until its own self-test fails.
-        assertTrue(iris.buildFor(caps("SM7675")) != null)
-        try {
-            DeviceProbe.hmxBadForTest(true)
-            assertNull(iris.buildFor(caps("SM7675")))
-            assertTrue(iris.fp16Refused(caps("SM7675")))
-        } finally {
-            DeviceProbe.hmxBadForTest(false)
-        }
-        // ⚠ The controls: the 8 Gen 2 keeps it, and the other DiT models stay offered on the two chips.
-        assertFalse(iris.chipBlocked(caps("SM8550")))
-        assertTrue(iris.buildFor(caps("SM8550")) != null)
-        val zit = ModelCatalog.byId("z_image_turbo")!!
-        assertFalse(zit.chipBlocked(caps("SM8735")))
-        assertTrue(zit.buildFor(caps("SM8735")) != null)
-    }
-
     /** ⭐ The 8 Gen 1 (v69, engine `dit/034`): HVX only by design, so the HMX-off launch, and no NPU test to offer. */
     @Test
     fun theEightGenOneRunsHvxOnlyWithNoNpuTest() {
@@ -245,7 +208,6 @@ class NoHmxChipTest {
             assertFalse(soc, ModelCatalog.byId("anima_turbo_1_1")!!.npuTestOn(v69(soc)))
             assertTrue(soc, ModelCatalog.byId("anima_turbo_1_2b")!!.noHmxOn(v69(soc)))
             assertFalse(soc, ModelCatalog.byId("anima_turbo_1_2b")!!.npuTestOn(v69(soc)))
-            assertTrue(soc, ModelCatalog.byId("iris_3b_turbo")!!.chipBlocked(v69(soc)))
         }
     }
 
@@ -349,10 +311,10 @@ class NoHmxChipTest {
     @Test
     fun theSChipsLaunchOnInt8HmxUntilItsSelfTestFails() {
         val i8 = mapOf(
-            BackendProcess.W8A8_KEY to "1", BackendProcess.I8ONLY_KEY to "1", "NM_DIT_BACKEND" to BlankDiagnosis.CPU_VAE,
+            BackendProcess.W8A8_KEY to "1", BackendProcess.I8ONLY_KEY to "1", BackendProcess.CONV3D_I8_KEY to "0", "NM_DIT_BACKEND" to BlankDiagnosis.CPU_VAE,
         )
         // ⭐ The FLUX.2 decoder runs on the INT8 unit too (engine dit/178): nothing sends it to the CPU.
-        val i8All = mapOf(BackendProcess.W8A8_KEY to "1", BackendProcess.I8ONLY_KEY to "1")
+        val i8All = mapOf(BackendProcess.W8A8_KEY to "1", BackendProcess.I8ONLY_KEY to "1", BackendProcess.CONV3D_I8_KEY to "0")
         val off = mapOf(BackendProcess.NO_HMX_KEY to "0", "NM_DIT_BACKEND" to BlankDiagnosis.CPU_VAE)
         val anima = ModelCatalog.byId("anima_turbo_1_1")!!
         val moss = ModelCatalog.byId("moss_image")!!
@@ -372,7 +334,6 @@ class NoHmxChipTest {
             // ⚠ This row said "not offered, nothing set" until 1.6.471 (engine `wan212`).
             Case("Wan on an 8s Gen 4", ModelCatalog.WAN22, caps("SM8735"), false, i8All + (BackendProcess.W8A8_Q4_1_KEY to "1")),
             Case("Wan 14B on an 8s Gen 4 (not offered)", ModelCatalog.WAN22_A14B_I2V, caps("SM8735"), false, emptyMap()),
-            Case("Iris on an 8s Gen 4 (blocked)", ModelCatalog.byId("iris_3b_turbo")!!, caps("SM8735"), false, emptyMap()),
             // ⭐ 2026-12-24: fp16 WRONG on two real phones, so INT8 from the first launch; HMX off if its int8 self-test fails.
             Case("7 Gen 4, MOSS", moss, caps("SM7750"), false, i8All),
             Case("7 Gen 4, Z-Image", zit, caps("SM7750"), false, i8),
@@ -411,7 +372,7 @@ class NoHmxChipTest {
         val z = BackendProcess.hmxEnv(zimage, caps("SM8635"), "/x/taef1.safetensors")
         assertEquals("/x/taef1.safetensors", z["NM_DIT_TAESD"])
         assertNull("the decode stays on the NPU", z["NM_DIT_BACKEND"])
-        assertEquals(mapOf("NM_DIT_BACKEND" to BlankDiagnosis.CPU_VAE), BackendProcess.hmxEnv(zimage, caps("SM8635")).filterKeys { it.startsWith("NM_") })
+        assertEquals(mapOf(BackendProcess.CONV3D_I8_KEY to "0", "NM_DIT_BACKEND" to BlankDiagnosis.CPU_VAE), BackendProcess.hmxEnv(zimage, caps("SM8635")).filterKeys { it.startsWith("NM_") })
         assertTrue("the 8 Gen 3 is left as it was", BackendProcess.hmxEnv(zimage, caps("SM8650"), "/x/t").isEmpty())
         assertEquals(DitGpu.TAEF1, DitGpu.int8Tae(zimage))
         assertNull(DitGpu.int8Tae(ModelCatalog.byId("moss_image")!!))

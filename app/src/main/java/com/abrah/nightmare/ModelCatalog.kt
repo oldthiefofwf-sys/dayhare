@@ -66,8 +66,6 @@ object ModelCatalog {
     const val QWEN21 = "qwen21"
     /** ⭐ Krea 2 Turbo (the fork's e70d89b, backend-patches/014). */
     const val KREA2 = "krea2"
-    /** ⭐ Iris 3B Turbo (backend-patches/035): Krea 2's own-files launch with no VAE file. */
-    const val IRIS = "iris"
 
     /** ⭐ FLUX.1's CLIP-L, in its folder; its T5 is the package's `llm.gguf` (`dit/092`). */
     const val FLUX1_CLIP_L = "clip_l.safetensors"
@@ -78,6 +76,24 @@ object ModelCatalog {
 
     /** ⭐ MOSS-Image's own LoRA, in its folder ([ModelSpec.ownLora]). */
     const val MOSS_LORA = "dmd8.safetensors"
+
+    /**
+     * ⭐ MOSS-Image SFT's weights for every mode but Fast ([MossModes]): plain Q4_0 as before, each block matrix rounded for its output and the
+     * modulation and in/out layers in Q8_0 (ours, `docs/MOSS.md` §4c). Closer to the unrounded model at 4, 8 and 50 steps, and what Full needs.
+     */
+    val MOSS_SFT_DIT = RemoteFile(
+        HF + "AbrahamPJ/nightmare-moss-image/resolve/main/moss-image-sft-q4_0-gptq.gguf", "dit.gguf", 3_255_889_824L,
+        sha256 = "2ebd42b27140b63a8cdca320108a4cd8b05728ea03d817fce84f0aafeee6d4ab",
+    )
+
+    /** ⭐ …and the file before it: whoever has it goes on with it at 4 and 6 to 8 steps ([ModelSpec.filesHere]) and is offered the newer. ⚠ Fast's file has this size too. */
+    val MOSS_SFT_OLD_DIT = RemoteFile(HF + "AbrahamPJ/nightmare-moss-image/resolve/main/moss-image-sft-q4_0.gguf", "dit.gguf", 3_217_359_072L)
+
+    /** ⭐ A mode with its older file as a second build ([ModelSpec.offersUpdate]). */
+    private fun ModelSpec.withOldMossWeights(): ModelSpec {
+        val old = files.map { if (it == MOSS_SFT_DIT) MOSS_SFT_OLD_DIT else it }
+        return copy(offersUpdate = true, builds = builds.first().let { b -> listOf(b.copy(files = files), b.copy(bytes = old.sumOf { it.bytes }, files = old)) })
+    }
 
     /**
      * ⭐ MOSS-Image SFT's own LoRA since GitHub #94: lodestones' `lora_latest`, at 1.0 ([ModelSpec.ownLora] is sent at full
@@ -114,14 +130,6 @@ object ModelCatalog {
     /** ⭐ Ideogram 4's own LoRA, in its folder ([ModelSpec.ownLora]): ostris' TurboTime, its few-step distillation. */
     const val IDEOGRAM_LORA = "turbotime.safetensors"
 
-    /**
-     * ⭐⭐ Iris 3B Turbo's training buckets, square first (the model card): its ONLY sizes
-     * ([ModelSpec.fixedSizes]). Multiples of 16, which is all the engine needs; most are off [DIT_STEP]'s grid.
-     */
-    val IRIS_SIZES = listOf(
-        Res(1024, 1024), Res(896, 1200), Res(1200, 896), Res(896, 1344), Res(1344, 896),
-        Res(752, 1344), Res(1344, 752),
-    )
     /** ⚠ The size a NEW node starts at, and the context key's constant size. */
     val DIT_RES = Res(1024, 1024)
     /**
@@ -158,6 +166,9 @@ object ModelCatalog {
      * at a 7 GiB budget lmkd killed the app on a 12 GB phone (`docs/MINIMAX-H3.md` §7).
      */
     const val H3_IMAGE_MAX_PIXELS = 3072 * 3072
+
+    /** ⭐ Where a new MiniMax H3 Image node starts, ours or an import (TG-080, the user 2026-12-27). 1024x1024 stays a pick. */
+    val H3_IMAGE_START = Res(1536, 1536)
 
     /** ⭐ The most pixels [family] renders, or null where the sides alone decide. */
     // ⭐ H3 Image's by THIS phone's budget ([DitMemoryPlan.h3ImageMaxPixels]): 9.4 MP at v79's 4 GiB, ~5.9 MP at v75's 2.75.
@@ -297,6 +308,14 @@ object ModelCatalog {
         RemoteFile(HF + "Qwen/Qwen3-VL-8B-Instruct/resolve/main/tokenizer.json", "tokenizer.json", 7_032_403L),
         RemoteFile(HF + "Comfy-Org/Qwen-Image-2.1/resolve/main/vae/qwen_image_2.1_vae_bf16.safetensors", "vae.safetensors", 675_509_688L),
     )
+    /**
+     * ⭐ Turbo's small decoder on the 8s Gen 3, 8s Gen 4 and 7 Gen 4 ([ModelSpec.qwenOnSChip], [DitGpu.TAEQI21]): a file of the model there, so the
+     * download, Repair and Delete are the model's own. ⚠ Pinned to one commit and checked by sha256: `main` can change under the app.
+     */
+    val QWEN21_TAE = RemoteFile(
+        DitGpu.TAEQI21.url, DitGpu.TAEQI21.file, DitGpu.TAEQI21.bytes,
+        sha256 = "6578b31cc5e336233a2c842eba61b56425bbcac97c7088705f7c7db93291887e",
+    )
     /** ⭐ Qwen Image 2.1's package — a DiT of either build and the VLM's vision tower (`main.cpp`, 013). */
     val QWEN21_REQUIRED = listOf("dit.gguf", "llm.gguf", "llm_vision.gguf", "vae.safetensors", "tokenizer.json")
     /** ⭐ Qwen's parts beside its DiT, for an import whose DiT may be either format. */
@@ -311,11 +330,16 @@ object ModelCatalog {
      * theirs. ⚠ Built-in dir only: an import's DiT is its weights.
      */
     fun reclaimObsolete(context: Context) {
+        if (MINIMAX_H3_REF.dir(context) == MINIMAX_H3_REF.ownDir(context) && reclaimOldH3RefLora(MINIMAX_H3_REF.ownDir(context), MINIMAX_H3_REF.missingPreferred(context).isEmpty())) {
+            android.util.Log.i("ModelCatalog", "reclaimed $H3_REF_LORA_OLD. $H3_REF_LORA replaces it")
+        }
         byId("moss_image")?.let { spec ->
             if (spec.dir(context) == spec.ownDir(context) && reclaimOldMossLora(spec.ownDir(context), spec.missing(context).isEmpty())) {
                 android.util.Log.i("ModelCatalog", "reclaimed ${spec.label} $MOSS_LORA. $MOSS_SFT_LORA replaces it")
             }
         }
+        // ⭐ What an app closed between the two left behind ([ModelInstaller]): never under a backend that runs a mode.
+        if (BackendProcess.launchedKey?.model?.let { MossModes.groupOf(it) } == null) MossModes.oldWeights(context).forEach { it.delete() }
         for (id in SHARED_DIR_BUILDS) {
             val spec = byId(id) ?: continue
             if (spec.dir(context) != spec.ownDir(context) || spec.missingPreferred(context).isNotEmpty()) continue
@@ -443,11 +467,11 @@ object ModelCatalog {
      * ⭐ The DiT families take the engine's own samplers by name (backend 029,
      * GitHub #19): [DIT_SAMPLERS], and since engine ABI 108 (`dit/032`, a tester's wish
      * 2026-10-19) Karras and Exponential too ([DIT_SCHEDULERS]). ⚠ Not Wan (its video
-     * request has no schedule) and not Iris (its own Turbo sigmas).
+     * request has no schedule).
      */
     fun schedulersFor(family: Family): List<String> = when {
         family == Family.ANIMA -> listOf("euler", "euler_a")
-        family == Family.WAN || family == Family.IRIS -> DIT_COMMON_SAMPLER_IDS
+        family == Family.WAN -> DIT_COMMON_SAMPLER_IDS
         // ⭐ H3 Image alone has the spectral sampler ([H3_SPECTRAL]).
         family == Family.H3IMAGE -> DIT_SCHEDULERS + H3_SPECTRAL
         family.dit -> DIT_SCHEDULERS
@@ -785,6 +809,10 @@ object ModelCatalog {
     /** ⚠ AnythingV5 and CuteYukiMix share it upstream; QteaMix does NOT (it is chibi). */
     private const val P_ANIME_GIRL =
         "masterpiece, best quality, 1girl, solo, cute, white hair,"
+    /** ⚠ Shared by the two made for portraits of people. */
+    private const val P_PORTRAIT =
+        "RAW photo, best quality, realistic, photo-realistic, masterpiece, " +
+            "1girl, upper body, facing front, portrait, white shirt"
     private const val P_QTEA =
         "chibi, best quality, 1girl, solo, cute, pink hair,"
 
@@ -892,7 +920,7 @@ object ModelCatalog {
     // ⚠ `by lazy`, not a getter (it rebuilt the list per call) and not a plain
     // val (it would read the lists below before they are initialised).
     val builtIn: List<ModelSpec> by lazy {
-        sd15Models + swapModels + sdxlModels +
+        sd15Models + swapModels + sdxlModels + plainSdxlModels +
             // ⚠ An entry whose archive size is not known yet (still uploading) is
             // not offered: `missing()` checks exact sizes, so it could not install.
             sdxlSwapModels.filter { m -> m.builds.all { it.bytes > 0 } } +
@@ -1042,12 +1070,14 @@ object ModelCatalog {
         sdxlSwap(
             "illustrious_xl_swap", "Illustrious XL Swap",
             "illustrious_xl_v1_swap_v3_v79.zip", ILLUSTRIOUS_SWAP_BYTES,
+            v73 = sdxlV73("illustrious_xl_v1_swap_lora", 3_959_334_371L, 4_097_812_465L, setOf(ModelFeatures.LORA)),
             prompt = P_ILLUSTRIOUS, negative = NEG_ANIME,
             features = setOf(ModelFeatures.LORA, ModelFeatures.CONTROLNET, ModelFeatures.IP_ADAPTER),
         ),
         sdxlSwap(
             "juggernaut_xl_swap", "Juggernaut XL Swap",
             "juggernaut_xl_ragnarok_swap_v2_v79.zip", JUGGERNAUT_SWAP_BYTES,
+            v73 = sdxlV73("juggernaut_xl_ragnarok_swap_lora", 3_959_334_371L, 4_097_841_142L),
             prompt = P_SDXL, negative = NEG_GENERAL,
         ),
     )
@@ -1056,10 +1086,12 @@ object ModelCatalog {
         id: String, label: String, archive: String, bytes: Long,
         prompt: String, negative: String,
         features: Set<String>? = null,
+        /** ⭐ The files of the chips below the 8 Elite ([sdxlV73]). */
+        v73: List<Build> = emptyList(),
     ) = ModelSpec(
         id = id,
         label = label,
-        builds = listOf(Build(TIER_DIT, archive, bytes, DIT_MIN_ARCH, 8)),
+        builds = listOf(Build(TIER_DIT, archive, bytes, DIT_MIN_ARCH, 8)) + v73,
         prompt = prompt,
         negative = negative,
         features = features,
@@ -1073,6 +1105,50 @@ object ModelCatalog {
         lowram = true,
         promptTokens = 462,
     )
+
+    /**
+     * ⭐⭐ Plain SDXL of our own (the user, 2026-12-29), made with npuforge's PC kit from the checkpoints the Swap versions came from: the
+     * first SDXL the 8 Gen 2 and the 8s chips are offered. ⚠ Not [sdxlModels]' "Illustrious v16" (WAI) and "Juggernaut XL", other checkpoints.
+     */
+    val plainSdxlModels: List<ModelSpec> = listOf(
+        plainSdxl("illustrious_xl_v1", "Illustrious XL", sdxlOwn("illustrious_xl_v1", 3_921_681_519L, 3_921_792_131L, 4_048_603_037L), P_ILLUSTRIOUS, NEG_ANIME, promptTokens = 462),
+        plainSdxl("juggernaut_xl_ragnarok", "Juggernaut XL Ragnarok", sdxlOwn("juggernaut_xl_ragnarok", 3_916_436_817L, 3_916_440_918L, 4_047_835_375L), P_SDXL, NEG_GENERAL, promptTokens = 231),
+    )
+
+    /**
+     * ⚠ Illustrious is npuforge's SWAP graph with every extra left out, hence 462 tokens: the plain template's ranges come from one photo
+     * checkpoint, and Illustrious drew grey and smeared through it (the S25, 2026-12-29). Juggernaut draws right through the plain one, 231.
+     */
+    private fun plainSdxl(id: String, label: String, builds: List<Build>, prompt: String, negative: String, promptTokens: Int) =
+        sdxl(id, label, "", 0L, prompt, negative).copy(
+            builds = builds,
+            baseUrl = SDXL_OWN_BASE_URL,
+            // ⚠ Without `qnn_context.txt` the backend reads either as 77 ([SDXL_SWAP_V2_REQUIRED]'s trap).
+            requiredFiles = SDXL_REQUIRED + CustomModels.LONG_CONTEXT_FILE,
+            promptTokens = promptTokens,
+            tier = TIER_SWAP_V73,
+            minHtpArch = 73,
+        )
+
+    /**
+     * ⭐ One SDXL model's two v73 files. ⚠ Best first: the 8 MB one asks for fp16 at load, so [Build.needsFp16] keeps it from the 8s chips
+     * whatever their VTCM; the 4 MB one (soc 68, integer VAE) is theirs, and any other chip's whose NPU has 4 MB. A 2 MB chip gets neither.
+     */
+    private fun sdxlV73(name: String, bytes: Long, bytes4mb: Long, features: Set<String>? = null): List<Build> = listOf(
+        Build(TIER_SWAP_V73, "$name$TIER_SWAP_V73.zip", bytes, minArch = 73, minVtcmMb = 8, needsFp16 = true, features = features, archiveBase = SDXL_OWN_BASE_URL),
+        Build(TIER_SDXL_4MB, "$name$TIER_SDXL_4MB.zip", bytes4mb, minArch = 73, minVtcmMb = 4, features = features, archiveBase = SDXL_OWN_BASE_URL),
+    )
+
+    /** ⭐ The plain models have a file for the 8 Gen 3 and newer too. */
+    private fun sdxlOwn(name: String, bytesV75: Long, bytes: Long, bytes4mb: Long): List<Build> =
+        listOf(Build(TIER_SDXL_V75, "$name$TIER_SDXL_V75.zip", bytesV75, minArch = 75, minVtcmMb = 8, needsFp16 = true, archiveBase = SDXL_OWN_BASE_URL)) +
+            sdxlV73(name, bytes, bytes4mb)
+
+    /** ⭐ Phone details' SDXL line: is there a file for this phone, plain or Swap? ⚠ Not [sdxlModels] alone, which are all for the 8 Gen 3 and newer. */
+    fun sdxlRunsOn(caps: DeviceProbe.Caps): Boolean =
+        builtIn.any { (it.family == Family.SDXL || it.family == Family.SDXL_SWAP) && it.buildFor(caps) != null }
+
+    const val SDXL_OWN_BASE_URL = "https://huggingface.co/AbrahamPJ/nightmare-sdxl/resolve/main/"
 
     const val SDXL_SWAP_BASE_URL = "https://huggingface.co/AbrahamPJ/nightmare-sdxl-swap-models/resolve/main/"
 
@@ -1157,8 +1233,7 @@ object ModelCatalog {
         sd15(
             "chilloutmix", "ChilloutMix", "ChilloutMix",
             1_069_856_038L, 1_073_617_353L, 1_007_485_231L,
-            prompt = "RAW photo, best quality, realistic, photo-realistic, masterpiece, " +
-                "1girl, upper body, facing front, portrait, white shirt",
+            prompt = P_PORTRAIT,
             negative = NEG_CHILLOUT,
         ),
         sd15(
@@ -1171,6 +1246,23 @@ object ModelCatalog {
             1_056_615_116L, 1_061_160_208L, 995_347_176L,
             prompt = P_QTEA, negative = NEG_ANIME,
         ),
+        // ⭐ A model with numbers of its own has its maker's: steps, CFG and sampler from their page (docs/MODELS.md).
+        // ⭐ The rest of his repository (Abraham, 2026-12-29), by name. ⚠ The first graph sizes a file brings are read from its patches.
+        sd15("counterfeitv30", "Counterfeit v3.0", "counterfeitV30", 1_034_414_820L, 1_034_536_350L, 1_157_039_313L, prompt = P_ANIME_GIRL, negative = NEG_ANIME),
+        sd15("crosskemono25", "CrossKemono 2.5", "CrossKemono2.5", 1_068_054_709L, 1_072_385_058L, 1_006_705_044L, prompt = P_ANIME_GIRL, negative = NEG_ANIME),
+        sd15("darksushiv4", "Dark Sushi v4", "DarkSushiV4", 1_033_065_066L, 1_033_284_420L, 1_157_705_057L, prompt = P_ANIME_GIRL, negative = NEG_ANIME),
+        sd15("dreamshaperv8", "DreamShaper v8", "DreamShaperV8", 1_032_290_626L, 1_032_481_706L, 1_154_529_244L, prompt = Family.SD15.prompt, negative = Family.SD15.negative),
+        sd15("hyperspirev5", "HyperSpire v5", "HyperSpireV5", 1_067_653_544L, 1_071_984_420L, 1_005_874_378L, prompt = P_ANIME_GIRL, negative = NEG_ANIME).copy(steps = 10, cfg = 4.0, scheduler = "dpm_sde"),
+        sd15("majicmixrealisticv7", "majicMIX realistic v7", "MajicmixRealisticV7", 1_055_975_131L, 1_059_073_569L, 993_001_718L, prompt = P_PORTRAIT, negative = NEG_CHILLOUT).copy(steps = 25, scheduler = "euler"),
+        sd15("meinamixv12", "MeinaMix v12", "MeinaMixV12", 1_031_765_133L, 1_032_314_916L, 1_156_786_441L, prompt = P_ANIME_GIRL, negative = NEG_ANIME),
+        sd15("mistoonanimev3", "MistoonAnime v3", "MistoonAnimeV3", 1_052_577_511L, 1_057_071_590L, 990_892_974L, prompt = P_ANIME_GIRL, negative = NEG_ANIME),
+        sd15("naianimev2", "NAI Anime v2", "NaiAnimeV2", 1_052_105_518L, 1_055_448_913L, 989_892_898L, prompt = P_ANIME_GIRL, negative = NEG_ANIME),
+        sd15("neverendingdreamv122", "NeverEnding Dream v1.22", "NeverEndingDreamV122", 1_031_689_930L, 1_032_366_907L, 1_156_937_629L, prompt = Family.SD15.prompt, negative = Family.SD15.negative),
+        sd15("realisianv6", "Realisian v6", "RealisianV6", 1_043_759_055L, 1_044_639_038L, 1_166_389_677L, prompt = P_ABSOLUTE, negative = NEG_ABSOLUTE).copy(steps = 12, cfg = 3.0, scheduler = "dpmpp_sde_karras"),
+        sd15("realisticvisionhyper", "Realistic Vision Hyper", "RealisticVisionHyper", 1_068_141_522L, 1_072_234_959L, 1_005_957_458L, prompt = P_ABSOLUTE, negative = NEG_ABSOLUTE).copy(steps = 6, cfg = 1.5, scheduler = "dpmpp_sde_karras"),
+        sd15("superinvinciblev2", "SuperInvincible v2", "superinvinciblev2", 1_032_658_974L, 1_033_102_184L, 1_157_436_046L, prompt = P_ANIME_GIRL, negative = NEG_ANIME),
+        sd15("sweetmixv22flat", "SweetMix v2.2 Flat", "SweetMixV22Flat", 1_032_146_162L, 1_032_689_513L, 1_157_637_084L, prompt = P_ANIME_GIRL, negative = NEG_ANIME),
+        sd15("unstableillusion", "unStable Illusion", "unStableIllusion", 1_069_134_400L, 1_072_504_395L, 1_006_709_026L, prompt = Family.SD15.prompt, negative = Family.SD15.negative),
     )
 
     // ---- SDXL ------------------------------------------------------------
@@ -1252,12 +1344,11 @@ object ModelCatalog {
         lowram = true,
     )
 
-    /**
-     * ⚠ A curated spread rather than all 46 in the repo — each is ~3.7 GB, and
-     * the list is only useful if a user can tell the entries apart. These are
-     * DreamUI's own ten, in its order. Adding another is one line: id, label,
-     * filename, byte size from the HF listing.
-     */
+    /** ⭐ One with DMD2 merged in: LCM, 8 steps, CFG 1, as the `config.json` in each of his archives says. */
+    private fun sdxlDmd(id: String, label: String, archive: String, bytes: Long, prompt: String = P_SDXL, negative: String = NEG_GENERAL) =
+        sdxl(id, label, archive, bytes, prompt, negative).copy(scheduler = "lcm", steps = 8, cfg = 1.0)
+
+    /** ⚠ All 46 of the repo (Abraham, 2026-12-29); the first ten are DreamUI's, in its order. */
     val sdxlModels: List<ModelSpec> = listOf(
         sdxl("sdxl_base", "SDXL Base 1.0", "sdxl_base_qnn2.28$SDXL_TIER.zip", 3_753_226_114L),
         sdxl("sdxl_dreamshaper", "DreamShaper XL", "dreamshaper_qnn2.28$SDXL_TIER.zip", 3_753_755_544L),
@@ -1277,6 +1368,43 @@ object ModelCatalog {
         sdxl("sdxl_animagine", "Animagine v4", "animagine_v4_qnn2.28$SDXL_TIER.zip", 3_752_469_362L),
         sdxl("sdxl_pony", "Pony Diffusion v6 XL", "ponydiffusion_v6xl_qnn2.28$SDXL_TIER.zip", 3_725_876_252L),
         sdxl("sdxl_novaanime", "NovaAnime v19", "novaanime_v19_qnn2.28$SDXL_TIER.zip", 3_732_162_768L),
+        // ⭐ The rest of his repository (Abraham, 2026-12-29), by name.
+        sdxl("sdxl_anikawa_v4", "AniKawa v4", "anikawa_v4_qnn2.28$SDXL_TIER.zip", 3_729_112_783L, prompt = P_ILLUSTRIOUS, negative = NEG_ANIME).copy(steps = 28),
+        sdxl("sdxl_chenkinnoob_v05", "ChenkinNoob v0.5", "chenkinnoob_v0.5_qnn2.28$SDXL_TIER.zip", 3_448_038_228L, prompt = P_ILLUSTRIOUS, negative = NEG_ANIME).copy(steps = 28, cfg = 5.5, scheduler = "euler_a"),
+        sdxlDmd("sdxl_chenkinnoob_v05_dmd2", "ChenkinNoob v0.5 DMD2", "chenkinnoob_v0.5_dmd2_qnn2.28$SDXL_TIER.zip", 3_456_740_577L, prompt = P_ILLUSTRIOUS, negative = NEG_ANIME),
+        sdxl("sdxl_counterfeit_v25", "CounterfeitXL v2.5", "counterfeit_v2.5_qnn2.28$SDXL_TIER.zip", 3_750_506_037L, prompt = P_ILLUSTRIOUS, negative = NEG_ANIME),
+        sdxlDmd("sdxl_cyber_realistic_v10_dmd2", "CyberRealistic v10 DMD2", "cyber_realistic_v10_dmd2_qnn2.28$SDXL_TIER.zip", 3_745_395_451L, prompt = P_CYBERREALISTIC),
+        sdxl("sdxl_furrytoonmix_v3", "FurryToonMix v3", "furrytoonmix_v3_qnn2.28$SDXL_TIER.zip", 3_728_917_179L, prompt = P_ILLUSTRIOUS, negative = NEG_ANIME),
+        sdxl("sdxl_gonzalomo_v7", "GonzaLomo v7", "gonzalomo_v7_qnn2.28$SDXL_TIER.zip", 3_748_103_946L).copy(steps = 25, cfg = 4.0, scheduler = "dpm_sde"),
+        sdxlDmd("sdxl_gonzalomo_v7_dmd2", "GonzaLomo v7 DMD2", "gonzalomo_v7_dmd2_qnn2.28$SDXL_TIER.zip", 3_746_696_804L),
+        sdxl("sdxl_illustrij_v21", "illustriJ v21", "illustrij_v21_qnn2.28$SDXL_TIER.zip", 3_716_099_909L, prompt = P_ILLUSTRIOUS, negative = NEG_ANIME).copy(cfg = 5.0),
+        sdxlDmd("sdxl_illustrious_v16_dmd2", "Illustrious v16 DMD2", "illustrious_v16_dmd2_qnn2.28$SDXL_TIER.zip", 3_722_127_035L, prompt = P_ILLUSTRIOUS, negative = NEG_ANIME),
+        sdxl("sdxl_illustrious_v17", "Illustrious v17", "illustrious_v17_qnn2.28$SDXL_TIER.zip", 3_723_557_978L, prompt = P_ILLUSTRIOUS, negative = NEG_ANIME).copy(steps = 25, cfg = 6.0, scheduler = "euler_a"),
+        sdxlDmd("sdxl_illustrious_v17_dmd2", "Illustrious v17 DMD2", "illustrious_v17_dmd2_qnn2.28$SDXL_TIER.zip", 3_720_464_362L, prompt = P_ILLUSTRIOUS, negative = NEG_ANIME),
+        sdxl("sdxl_intorealism_ultra_v11", "IntoRealism Ultra v11", "intorealism_ultra_v11_qnn2.28$SDXL_TIER.zip", 3_745_911_651L).copy(steps = 10, cfg = 1.5, scheduler = "euler_a_karras"),
+        sdxlDmd("sdxl_juggernaut_dmd2", "Juggernaut XL DMD2", "juggernaut_dmd2_qnn2.28$SDXL_TIER.zip", 3_748_655_389L),
+        sdxl("sdxl_lemonsugarmix_v3", "LemonSugarMix v3", "lemonsugarmix_v3_qnn2.28$SDXL_TIER.zip", 3_722_930_867L, prompt = P_ILLUSTRIOUS, negative = NEG_ANIME),
+        sdxl("sdxl_miaomiao_harem_v2", "MiaoMiao Harem v2", "miaomiao_harem_v2_qnn2.28$SDXL_TIER.zip", 3_445_585_440L, prompt = P_ILLUSTRIOUS, negative = NEG_ANIME).copy(steps = 30, cfg = 5.0, scheduler = "euler_a_exponential"),
+        sdxl("sdxl_miaomiao_realskin_v14", "MiaoMiao RealSkin v1.4", "miaomiao_realskin_v1.4_qnn2.28$SDXL_TIER.zip", 3_461_578_277L, prompt = P_ILLUSTRIOUS).copy(steps = 30, cfg = 5.0, scheduler = "euler_a_exponential"),
+        sdxl("sdxl_noobai_vpred", "NoobAI v-pred", "noobai_vpred_qnn2.28$SDXL_TIER.zip", 3_443_971_931L, prompt = P_ILLUSTRIOUS, negative = NEG_ANIME).copy(steps = 28, cfg = 5.0, scheduler = "euler"),
+        sdxl("sdxl_nova_orange_rex_v1", "Nova Orange Rex v1", "nova_orange_rex_v1_qnn2.28$SDXL_TIER.zip", 3_723_477_809L, prompt = P_ILLUSTRIOUS, negative = NEG_ANIME).copy(steps = 25, cfg = 4.0, scheduler = "euler_a"),
+        sdxl("sdxl_novaanime_v18", "NovaAnime v18", "novaanime_v18_qnn2.28$SDXL_TIER.zip", 3_724_396_542L, prompt = P_ILLUSTRIOUS, negative = NEG_ANIME).copy(steps = 25, cfg = 5.0, scheduler = "euler_a"),
+        sdxlDmd("sdxl_novaanime_v19_dmd2", "NovaAnime v19 DMD2", "novaanime_v19_dmd2_qnn2.28$SDXL_TIER.zip", 3_733_213_121L, prompt = P_ILLUSTRIOUS, negative = NEG_ANIME),
+        sdxl("sdxl_novafurry_v18", "NovaFurry v18", "novafurry_v18_qnn2.28$SDXL_TIER.zip", 3_724_017_895L, prompt = P_ILLUSTRIOUS, negative = NEG_ANIME).copy(steps = 25, cfg = 4.0, scheduler = "euler_a"),
+        sdxl("sdxl_perfect_deliberate_v9", "Perfect Deliberate v9", "perfect_deliberate_v9_qnn2.28$SDXL_TIER.zip", 3_724_959_205L, prompt = P_ILLUSTRIOUS, negative = NEG_ANIME).copy(steps = 25, cfg = 6.0, scheduler = "euler_a"),
+        sdxl("sdxl_perfection_realistic_v8", "Perfection Realistic v8", "perfection_realistic_v8_qnn2.28$SDXL_TIER.zip", 3_735_902_139L, prompt = P_ILLUSTRIOUS).copy(steps = 24, cfg = 4.0, scheduler = "dpm3_sde"),
+        sdxl("sdxl_pppanimix_v20", "PPP AniMix v20", "pppanimix_v20_qnn2.28$SDXL_TIER.zip", 3_731_176_662L, prompt = P_ILLUSTRIOUS, negative = NEG_ANIME),
+        sdxl("sdxl_prefect_illustrious_v8", "Prefect Illustrious v8", "prefect_illustrious_v8_qnn2.28$SDXL_TIER.zip", 3_732_606_258L, prompt = P_ILLUSTRIOUS, negative = NEG_ANIME).copy(steps = 25, cfg = 5.5, scheduler = "euler_a"),
+        sdxl("sdxl_raehoshi_v10", "Raehoshi v10", "raehoshi_v10_qnn2.28$SDXL_TIER.zip", 3_737_860_487L, prompt = P_ILLUSTRIOUS, negative = NEG_ANIME).copy(steps = 25, cfg = 6.0, scheduler = "euler_a"),
+        sdxlDmd("sdxl_raehoshi_v10_dmd2", "Raehoshi v10 DMD2", "raehoshi_v10_dmd2_qnn2.28$SDXL_TIER.zip", 3_739_505_928L, prompt = P_ILLUSTRIOUS, negative = NEG_ANIME),
+        sdxlDmd("sdxl_realvis_xl_v5_dmd2", "RealVis XL v5 DMD2", "realvis_xl_v5_dmd2_qnn2.28$SDXL_TIER.zip", 3_504_486_107L),
+        sdxl("sdxl_reed_xxx_v14", "Reed XXX v14", "reed_xxx_v14_qnn2.28$SDXL_TIER.zip", 3_727_643_206L, prompt = P_ILLUSTRIOUS, negative = NEG_ANIME).copy(mature = true, steps = 30, cfg = 7.0, scheduler = "euler_a"),
+        sdxl("sdxl_rin_anime_blend_v4", "Rin Anime Blend v4", "rin_anime_blend_v4_qnn2.28$SDXL_TIER.zip", 3_727_548_766L, prompt = P_ILLUSTRIOUS, negative = NEG_ANIME).copy(steps = 25, cfg = 5.0, scheduler = "euler_a"),
+        sdxl("sdxl_rin_animepopcute_v4", "Rin AnimePopCute v4", "rin_animepopcute_v4_qnn2.28$SDXL_TIER.zip", 3_735_458_342L, prompt = P_ILLUSTRIOUS, negative = NEG_ANIME).copy(steps = 25, cfg = 5.0, scheduler = "euler_a"),
+        sdxlDmd("sdxl_rin_animepopcute_v4_dmd2", "Rin AnimePopCute v4 DMD2", "rin_animepopcute_v4_dmd2_qnn2.28$SDXL_TIER.zip", 3_736_410_551L, prompt = P_ILLUSTRIOUS, negative = NEG_ANIME),
+        sdxl("sdxl_rin_featherfall_v4", "Rin Featherfall v4", "rin_featherfall_v4_qnn2.28$SDXL_TIER.zip", 3_736_269_305L, prompt = P_ILLUSTRIOUS, negative = NEG_ANIME).copy(steps = 25, cfg = 5.0, scheduler = "euler_a"),
+        sdxl("sdxl_rin_flanime_v4", "Rin Flanime v4", "rin_flanime_v4_qnn2.28$SDXL_TIER.zip", 3_734_846_226L, prompt = P_ILLUSTRIOUS, negative = NEG_ANIME).copy(steps = 25, cfg = 5.0, scheduler = "euler_a"),
+        sdxlDmd("sdxl_rin_flanime_v4_dmd2", "Rin Flanime v4 DMD2", "rin_flanime_v4_dmd2_qnn2.28$SDXL_TIER.zip", 3_735_667_929L, prompt = P_ILLUSTRIOUS, negative = NEG_ANIME),
     )
 
     /**
@@ -1387,12 +1515,16 @@ object ModelCatalog {
         hexOnly: Boolean = false,
         /** ⚠ See [ModelSpec.fasterOf]. */
         fasterOf: String? = null,
+        /** ⚠ See [ModelSpec.retired]. */
+        retired: Boolean = false,
         /** ⭐ Its ONLY sizes, first = native ([ModelSpec.fixedSizes]); null = the free 64-px grid. */
         sizes: List<Res>? = null,
         /** ⭐ 1 for every turbo here; a base model (Anima 2.9B) wants its own. */
         cfg: Double = 1.0,
         /** ⚠ See [ModelSpec.ownLora]. */
         ownLora: String? = null,
+        /** ⚠ See [ModelSpec.ownLoraOlder]. */
+        ownLoraOlder: String? = null,
         anima29: Boolean = false,
         /** ⚠ See [ModelSpec.gpu]. */
         gpu: Boolean = false,
@@ -1407,7 +1539,7 @@ object ModelCatalog {
     ) = ModelSpec(
         matte = matte,
         fill = fill,
-        ownLora = ownLora,
+        ownLora = ownLora, ownLoraOlder = ownLoraOlder,
         anima29 = anima29,
         flowShift = flowShift,
         gpu = gpu,
@@ -1419,6 +1551,7 @@ object ModelCatalog {
         partsFrom = partsFrom,
         hexOnly = hexOnly,
         fasterOf = fasterOf,
+        retired = retired,
         id = id,
         label = label,
         builds = builds ?: listOf(Build(TIER_DIT, "", files.sumOf { it.bytes }, minArch, ditVtcmFloor(minArch), minRamBytes = minRamBytes, noFp16MinArch = noFp16MinArch)),
@@ -1446,6 +1579,12 @@ object ModelCatalog {
 
     /** ⭐ SD 1.5 Swap for the 8s Gen 4: compiled for soc 85, integer VAE, no fp16 asked for. ⚠ Needs 8 MB of VTCM, so not the 8s Gen 3's. */
     const val TIER_SWAP_NO_FP16 = "_v73_nofp16"
+
+    /** ⭐ SDXL for the 8s Gen 3 and 8s Gen 4: compiled for soc 68 with 4 MB of VTCM, integer VAE, no fp16 asked for. */
+    const val TIER_SDXL_4MB = "_v73_4mb"
+
+    /** ⭐ Our plain SDXL for the 8 Gen 3 and newer. */
+    const val TIER_SDXL_V75 = "_v75"
 
     /**
      * ⭐⭐⭐ **The HTP arch a DiT model and the video models need** — v79,
@@ -1481,8 +1620,8 @@ object ModelCatalog {
      * ⭐ v73 (8 Gen 2, 8s Gen 4, and the 8s Gen 3 under [DIT_V73_MIN_VTCM_MB]), ALPHA, for the
      * models that rendered right on the S25 forced to the v73 skel (`GGML_HEXAGON_ARCH=73`, the app's
      * below-v79 env plus `SWIGLU` on the CPU, `docs/DEVICES.md` §3b): Z-Image Turbo's Q4_0 build,
-     * FLUX.2 Klein 9B, Anima Turbo 1.1, Iris 3B Turbo (and Klein 4B's Q4_0, below). ⚠ NOT Krea 2 (the v73 skel faults in a matmul whose
-     * activation rows pass 64 KB), the Qwen Image 2.1 base (Turbo opened on the 8 Gen 2 and 7+ Gen 3, [QwenDecode]), Wan, imports or the
+     * FLUX.2 Klein 9B, Anima Turbo 1.1 (and Klein 4B's Q4_0, below). ⚠ NOT Krea 2 (the v73 skel faults in a matmul whose
+     * activation rows pass 64 KB), the Qwen Image 2.1 base (Turbo opened on the 8 Gen 2 and 7+ Gen 3, [QwenDecode], and on the 8s chips, [ModelSpec.qwenOnSChip]), Wan, imports or the
      * edit flow (not run). Klein 4B's Q4_0 since 1.6.257: a tester's import of one rendered on a real 8s Gen 4.
      */
     const val DIT_V73_MIN_ARCH = 73
@@ -1791,78 +1930,34 @@ object ModelCatalog {
                 RemoteFile(HF + "AbrahamPJ/nightmare-anima-turbo-lora/resolve/main/anima29_turbo_remapped.safetensors", ANIMA29_TURBO_LORA, 148_911_854L),
             ),
         ),
-        // ⭐⭐ Iris 3B Turbo (speridlabs, Apache 2.0; `docs/IRIS.md`): a pixel-space DiT, so no
-        // VAE, and Krea 2's Qwen3-VL-4B text encoder. 4 steps on Turbo's own schedule, which the
-        // engine's Iris default reproduces exactly (`dit/022`). The official BF16 is converted on the
-        // phone ([IrisGguf]), nothing re-hosted; sizes HEAD-checked 2026-10-16.
-        //
-        // ⚠ Only its trained sizes ([IRIS_SIZES]): at 512² its patches decode apart into blocks.
-        // ⚠ Needs `GGML_HEXAGON_OPFUSION` without MUL_MAT_ADD, as Anima does ([BackendProcess]).
-        // ⚠ Offered from v73 ([DIT_V73_MIN_ARCH]) like every DiT here, with the same below-v79 env; never run
-        // below v79 yet.
-        dit(
-            "iris_3b_turbo", "Iris 3B Turbo", Family.IRIS, IRIS, steps = 4,
-            ownDitParts = true,
-            minArch = DIT_V73_MIN_ARCH,
-            sizes = IRIS_SIZES,
-            files = listOf(
-                RemoteFile(
-                    HF + "speridlabs/iris-3b/resolve/main/turbo/model.safetensors",
-                    "dit.gguf", IrisGguf.TURBO_BYTES,
-                    sourceBytes = 5_975_089_200L, convert = IrisGguf.converter,
-                ),
-                RemoteFile(HF + "bartowski/Qwen_Qwen3-VL-4B-Instruct-GGUF/resolve/main/Qwen_Qwen3-VL-4B-Instruct-Q4_0.gguf", "llm.gguf", 2_375_774_112L),
-                RemoteFile(HF + "Qwen/Qwen3-VL-4B-Instruct/resolve/main/tokenizer.json", "tokenizer.json", 7_032_403L),
-            ),
-        ),
-        // ⭐⭐ MOSS-Image (OpenMOSS, Apache 2.0; `docs/MOSS.md`): the SFT DiT as Q4_0 (ours, made from realrebelai's
-        // Q8_0; the NPU runs no K-quant), Qwen3.5 9B Q4_0 and its own tokenizer.json (a vocabulary Qwen2's is not:
-        // the engine reads it via `SD_QWEN35_TOKENIZER`, [BackendProcess]), the FLUX.2 VAE, and lodestones' 8-step
-        // LoRA on every render ([ModelSpec.ownLora]). Measured on the S25 (v79, `all=disk`, engine `dit/035`): 512² 8
-        // steps 50 s, 1024² 163 s. ⭐ v75 (8 Gen 3) ALPHA since 1.6.214: right on the S25 forced to v75, 512² 133 s; a real
-        // 8 Gen 3 is owed (`docs/MOSS.md` §3b). ⭐ v73 since R2: the 8s chips on INT8, the 8 Gen 2 and 7+ Gen 3 on Auto's 16-bit
-        // route, experimental ([ModelSpec.v73ExperimentalOn]): S25 held to v73 and 2.0 GiB, 1024² 4 steps 62 s, clean. Sizes read off the files 2026-10-17.
-        dit(
-            "moss_image", "MOSS-Image SFT (6 to 8 steps)", Family.MOSS, KREA2, steps = MOSS_SFT_STEPS,
-            ownDitParts = true,
-            minArch = DIT_V73_MIN_ARCH,
-            prompt = "a red fox sitting in a snowy pine forest at dawn, soft light, photograph",
-            ownLora = MOSS_SFT_LORA,
-            files = listOf(
-                RemoteFile(HF + "AbrahamPJ/nightmare-moss-image/resolve/main/moss-image-sft-q4_0.gguf", "dit.gguf", 3_217_359_072L),
-                RemoteFile(HF + "unsloth/Qwen3.5-9B-GGUF/resolve/main/Qwen3.5-9B-Q4_0.gguf", "llm.gguf", 5_379_417_312L),
-                RemoteFile(HF + "realrebelai/MOSS-Image_GGUFs/resolve/main/MOSS-VAE.safetensors", "vae.safetensors", 249_521_372L),
-                RemoteFile(HF + "OpenMOSS-Team/MOSS-Image-Base/resolve/main/tokenizer/tokenizer.json", "tokenizer.json", 19_989_325L),
-                // ⚠ Pinned to the commit we tested: a file called "latest" on `main` can change under every phone, at this same size.
-                RemoteFile(HF + "lodestones/MOSS-Image-SFT-8-steps-dmd/resolve/f95df83b5e90ae91ea412434b3f9b7f1c8c6314f/lora_latest.safetensors", MOSS_SFT_LORA, MOSS_OLD_LORA_BYTES),
-            ),
-        ),
+        // ⭐⭐ MOSS-Image SFT is ONE model with modes ([MossModes]). ⚠ 4 steps first: the first MOSS that is here is a new flow's.
         // ⭐ MOSS-Image SFT at 4 STEPS (akhaliq's 4-step LoRA, Apache 2.0, on SFT's Q4_0; the idea from HexAnima's notes, which
         // use darask0's data-space adapter): plain Euler at CFG 1, the engine's own schedule. S25 `sd-cli`, 1024²: 77 s against
         // 127 s at 8 steps, 1 fox of 1 on every seed tried (darask0's took 73 s, and drew 2 foxes on 2 of 3 seeds:
         // `docs/MOSS.md` §2). SFT's encoder, VAE and tokenizer BORROWED as Base does; the DiT is its own copy, as Base's is.
         dit(
-            "moss_image_4step", "MOSS-Image SFT (4 steps)", Family.MOSS, KREA2, steps = 4,
+            "moss_image_4step", "MOSS-Image SFT (4-step model)", Family.MOSS, KREA2, steps = 4,
             ownDitParts = true,
             minArch = DIT_V73_MIN_ARCH,
             partsFrom = "moss_image",
             prompt = "a red fox sitting in a snowy pine forest at dawn, soft light, photograph",
             ownLora = MOSS_LORA,
             files = listOf(
-                RemoteFile(HF + "AbrahamPJ/nightmare-moss-image/resolve/main/moss-image-sft-q4_0.gguf", "dit.gguf", 3_217_359_072L),
+                MOSS_SFT_DIT,
                 RemoteFile(HF + "unsloth/Qwen3.5-9B-GGUF/resolve/main/Qwen3.5-9B-Q4_0.gguf", "llm.gguf", 5_379_417_312L),
                 RemoteFile(HF + "realrebelai/MOSS-Image_GGUFs/resolve/main/MOSS-VAE.safetensors", "vae.safetensors", 249_521_372L),
                 RemoteFile(HF + "OpenMOSS-Team/MOSS-Image-Base/resolve/main/tokenizer/tokenizer.json", "tokenizer.json", 19_989_325L),
                 RemoteFile(HF + "akhaliq/MOSS-Image-SFT-4-steps/resolve/main/moss_image_sft_4step_v2.0.safetensors", MOSS_LORA, 1_189_176_752L),
             ),
-        ),
+        ).withOldMossWeights(),
         // ⭐ The 4-step model with its LoRA merged into the weights BEFORE quantizing (ours, `LocalDream/moss-fast-1225`): no run-time
         // LoRA. S25, test program, mean of 4: 512² 10.0 s against 12.3, 1024² 26.0 against 28.8, and 1.19 GB less on the phone. The same
         // seed draws other details, by eye as good on six pairs. ⚠ An entry of its OWN: its DiT has the 4-step's name AND its exact
         // size, so in that folder nothing could tell the two apart, and the 4-step's may be SFT's very file. ⚠ On the 8 Elite alone
-        // ([ModelSpec.fasterOf]); everyone else keeps the 4-step entry, and so does whoever has it. The sha256 is checked for the same reason.
+        // ([ModelSpec.fasterOf]), and only by a tap on its own row: about 10 % is not worth a second 3 GB file nobody asked for.
+        // The sha256 is checked for the same reason.
         dit(
-            MOSS_FAST, "MOSS-Image SFT Fast (4 steps)", Family.MOSS, KREA2, steps = 4,
+            MOSS_FAST, "MOSS-Image SFT Fast (4-step model)", Family.MOSS, KREA2, steps = 4,
             ownDitParts = true,
             minArch = DIT_V73_MIN_ARCH,
             partsFrom = "moss_image",
@@ -1875,6 +1970,44 @@ object ModelCatalog {
                 RemoteFile(HF + "OpenMOSS-Team/MOSS-Image-Base/resolve/main/tokenizer/tokenizer.json", "tokenizer.json", 19_989_325L),
             ),
         ),
+        // ⭐⭐ MOSS-Image (OpenMOSS, Apache 2.0; `docs/MOSS.md`): the SFT DiT as Q4_0 (ours, made from realrebelai's
+        // Q8_0; the NPU runs no K-quant), Qwen3.5 9B Q4_0 and its own tokenizer.json (a vocabulary Qwen2's is not:
+        // the engine reads it via `SD_QWEN35_TOKENIZER`, [BackendProcess]), the FLUX.2 VAE, and lodestones' 8-step
+        // LoRA on every render ([ModelSpec.ownLora]). Measured on the S25 (v79, `all=disk`, engine `dit/035`): 512² 8
+        // steps 50 s, 1024² 163 s. ⭐ v75 (8 Gen 3) ALPHA since 1.6.214: right on the S25 forced to v75, 512² 133 s; a real
+        // 8 Gen 3 is owed (`docs/MOSS.md` §3b). ⭐ v73 since R2: the 8s chips on INT8, the 8 Gen 2 and 7+ Gen 3 on Auto's 16-bit
+        // route, experimental ([ModelSpec.v73ExperimentalOn]): S25 held to v73 and 2.0 GiB, 1024² 4 steps 62 s, clean. Sizes read off the files 2026-10-17.
+        dit(
+            "moss_image", "MOSS-Image SFT (6 to 8-step model)", Family.MOSS, KREA2, steps = MOSS_SFT_STEPS,
+            ownDitParts = true,
+            minArch = DIT_V73_MIN_ARCH,
+            prompt = "a red fox sitting in a snowy pine forest at dawn, soft light, photograph",
+            ownLora = MOSS_SFT_LORA,
+            files = listOf(
+                MOSS_SFT_DIT,
+                RemoteFile(HF + "unsloth/Qwen3.5-9B-GGUF/resolve/main/Qwen3.5-9B-Q4_0.gguf", "llm.gguf", 5_379_417_312L),
+                RemoteFile(HF + "realrebelai/MOSS-Image_GGUFs/resolve/main/MOSS-VAE.safetensors", "vae.safetensors", 249_521_372L),
+                RemoteFile(HF + "OpenMOSS-Team/MOSS-Image-Base/resolve/main/tokenizer/tokenizer.json", "tokenizer.json", 19_989_325L),
+                // ⚠ Pinned to the commit we tested: a file called "latest" on `main` can change under every phone, at this same size.
+                RemoteFile(HF + "lodestones/MOSS-Image-SFT-8-steps-dmd/resolve/f95df83b5e90ae91ea412434b3f9b7f1c8c6314f/lora_latest.safetensors", MOSS_SFT_LORA, MOSS_OLD_LORA_BYTES),
+            ),
+        ).withOldMossWeights(),
+        // ⭐ MOSS-Image SFT with NO speed-up: 50 steps at CFG 3 with a negative prompt, from the modes' newer weights and never the older file (one
+        // build). S25, INT8, 1024x1024: 480 s, about 2.5 GB of memory left free (2026-12-28, `docs/MOSS.md` §4c). ⚠ Measured on v79 alone.
+        // ⚠ Not on the 8 Gen 1: its pack has the speed-up LoRA in the slot of the weights ([ModelSpec.buildFor]).
+        *(if (!MossModes.OFFERS_FULL) emptyArray() else arrayOf(dit(
+            MossModes.FULL, "MOSS-Image SFT (Full model, 50 steps)", Family.MOSS, KREA2, steps = 50, cfg = 3.0,
+            ownDitParts = true,
+            minArch = DIT_V73_MIN_ARCH,
+            partsFrom = "moss_image",
+            prompt = "a red fox sitting in a snowy pine forest at dawn, soft light, photograph",
+            files = listOf(
+                MOSS_SFT_DIT,
+                RemoteFile(HF + "unsloth/Qwen3.5-9B-GGUF/resolve/main/Qwen3.5-9B-Q4_0.gguf", "llm.gguf", 5_379_417_312L),
+                RemoteFile(HF + "realrebelai/MOSS-Image_GGUFs/resolve/main/MOSS-VAE.safetensors", "vae.safetensors", 249_521_372L),
+                RemoteFile(HF + "OpenMOSS-Team/MOSS-Image-Base/resolve/main/tokenizer/tokenizer.json", "tokenizer.json", 19_989_325L),
+            ),
+        ).copy(negative = "worst quality, bad anatomy, watermark, jpeg artifact"))),
         // ⭐ MOSS-Image BASE (#6960, a tester's wish): the pre-SFT model, as Q4_0 (ours, from realrebelai's Base Q8_0,
         // 2026-10-21; the same 3,217,359,072 bytes as SFT's, the same layout), with lodestones' Base 8-step DMD LoRA
         // (CFG 1, 4-8 steps, its card). ⭐ SFT's encoder, VAE and tokenizer are BORROWED when SFT is installed
@@ -1899,11 +2032,13 @@ object ModelCatalog {
         // lodestones' 8-step LoRA merged before quantizing (CivitAI 3415613, every permission open; re-hosted on ours).
         // No run-time LoRA, so the fastest MOSS: S25 1024² 8 steps 145 s against SFT's 163 s (`docs/MOSS.md` §3).
         // Fused `proj.qkv` (Comfy-Org's layout). SFT's parts BORROWED as Base does ([ModelSpec.partsFrom]).
+        // ⭐ [ModelSpec.retired] since 1.6.489: 4 steps is sooner done and no worse. Whoever has it keeps it.
         dit(
             "moss_image_turbo", "MOSS-Image Turbo (8 steps)", Family.MOSS, KREA2, steps = 8,
             ownDitParts = true,
             minArch = DIT_V73_MIN_ARCH,
             partsFrom = "moss_image",
+            retired = true,
             prompt = "a red fox sitting in a snowy pine forest at dawn, soft light, photograph",
             files = listOf(
                 RemoteFile(HF + "AbrahamPJ/nightmare-moss-image/resolve/main/moss-image-turbo-q4_0-molbal.gguf", "dit.gguf", 3_328_170_880L),
@@ -1916,7 +2051,7 @@ object ModelCatalog {
         // Q4_0 its NPU or GPU has kernels for. Ours, from OpenMOSS's own weights (`engines/moss/make_q8.py`). ⚠ AFTER the others:
         // the first MOSS here is a new flow's model. SFT's encoder, VAE, tokenizer and LoRA BORROWED as Base does.
         dit(
-            HexAnima.MOSS_Q8_ID, "MOSS-Image SFT Q8_0 (6 to 8 steps, cleaner detail)", Family.MOSS, KREA2, steps = MOSS_SFT_STEPS,
+            HexAnima.MOSS_Q8_ID, "MOSS-Image SFT Q8_0 (6 to 8-step model, cleaner detail)", Family.MOSS, KREA2, steps = MOSS_SFT_STEPS,
             ownDitParts = true,
             minArch = DIT_V73_MIN_ARCH,
             partsFrom = "moss_image",
@@ -1932,7 +2067,7 @@ object ModelCatalog {
             ),
         ),
         // ⭐⭐ FLUX.3 Image Klein (Black Forest Labs, 5.6B, FLUX Kommunity License; `NOTICE`): leejet's Q4_0 DiT (every
-        // matmul Q4_0, the NPU's), Krea 2's and Iris' Qwen3-VL-4B Q4_0 encoder and tokenizer.json (the engine reads
+        // matmul Q4_0, the NPU's), Krea 2's Qwen3-VL-4B Q4_0 encoder and tokenizer.json (the engine reads
         // layers 4 to 32 through Qwen3-VL's template, `dit/042`), and Klein's FLUX.2 VAE from the same url as Ideogram's
         // (BFL's own comfy repo is gated). The distilled model: 16 steps at CFG 1, euler (upstream's docs/flux3.md).
         // Launched as `--type krea2`, the engine reads FLUX.3 off the weights. Sizes read off the files 2026-10-25.
@@ -2049,6 +2184,7 @@ object ModelCatalog {
         // 6 steps at CFG 1: the engine blends the heads on its own six sigmas ("Normal" schedule). ⚠ v79 until v75 is run.
         dit(
             "minimax_h3_image", "MiniMax H3 Image", Family.H3IMAGE, KREA2, steps = 6,
+            startRes = H3_IMAGE_START,
             ownDitParts = true,
             partsFrom = "krea2_turbo",
             minArch = DIT_GGML_MIN_ARCH,
@@ -2131,13 +2267,22 @@ object ModelCatalog {
         // phone with both holds the 6.6 GB of parts twice (FUSE has no links; [CustomModels.ditPartsPlan]).
         // ⚠ Turbo was distilled on its own 8 sigmas; the engine sends sd.cpp's shift 3, which looked the same
         // on the S25 (one prompt). The exact schedule needs an ABI 107 engine.
-        dit(
-            "qwen_image_2_1_turbo", "Qwen Image 2.1 Turbo", Family.QWEN21, QWEN21, steps = 8,
-            prompt = "a lovely cat holding a sign that says 'Qwen Image 2.1',",
-            ownDitParts = true,
-            minArch = DIT_V73_MIN_ARCH,  // ⭐ the 8 Gen 2 family, experimental ([ModelSpec.v73ExperimentalOn]); its decode: [QwenDecode]
-            files = listOf(QWEN21_TURBO_Q4) + QWEN21_SHARED,
-        ),
+        run {
+            val turbo = listOf(QWEN21_TURBO_Q4) + QWEN21_SHARED
+            val small = turbo + QWEN21_TAE
+            dit(
+                "qwen_image_2_1_turbo", "Qwen Image 2.1 Turbo", Family.QWEN21, QWEN21, steps = 8,
+                prompt = "a lovely cat holding a sign that says 'Qwen Image 2.1',",
+                ownDitParts = true,
+                files = turbo,
+                builds = listOf(
+                    // ⭐ Every other phone; the 8 Gen 2 family experimental ([ModelSpec.v73ExperimentalOn]), its decode: [QwenDecode].
+                    Build(TIER_DIT, "", turbo.sumOf { it.bytes }, DIT_V73_MIN_ARCH, ditVtcmFloor(DIT_V73_MIN_ARCH), files = turbo),
+                    // ⭐ The 8s Gen 3, 8s Gen 4 and 7 Gen 4, experimental: the same files and the small decoder ([ModelSpec.qwenOnSChip]).
+                    Build(TIER_DIT, "", small.sumOf { it.bytes }, DIT_V73_MIN_ARCH, ditVtcmFloor(DIT_V73_MIN_ARCH), files = small, fp16WrongOnly = true),
+                ),
+            )
+        },
     )
 
     /**
@@ -2145,39 +2290,28 @@ object ModelCatalog {
      * the video row need [video]; a checkpoint list must keep reading [all].
      */
     fun byId(id: String): ModelSpec? = all.firstOrNull { it.id == id } ?: video.firstOrNull { it.id == id }
+        ?: LocalDreamModels.SDXL_BUILT_INS[id]?.let { now -> all.firstOrNull { it.id == now } }
 
     /** ⭐ MOSS-Image SFT at 4 steps with its LoRA merged in ([ModelSpec.fasterOf]). */
     const val MOSS_FAST = "moss_image_4step_fast"
 
-    /** ⭐ The faster file of [id] ([ModelSpec.fasterOf]), or null. */
-    fun fasterFileOf(id: String): ModelSpec? = builtIn.firstOrNull { it.fasterOf == id }
-
-    /** ⚠ The faster files the server did not have when asked since the app started: their older model is offered again meanwhile. */
-    private val notOnServer: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
-
-    /** ⭐ Whether [spec] (a [ModelSpec.fasterOf]) is what a new download gets on this phone. */
-    fun offersFaster(spec: ModelSpec, caps: DeviceProbe.Caps): Boolean = spec.id !in notOnServer && spec.buildFor(caps) != null
-
-    /** ⭐ [spec]'s download was refused because the file is not there: the model to download in its place, or null for any other model. */
-    fun olderInstead(spec: ModelSpec): ModelSpec? = spec.fasterOf?.let { byId(it) }?.also { notOnServer += spec.id }
-
-    internal fun forgetNotOnServer() = notOnServer.clear()
-
     /** ⭐ The other of the two a [ModelSpec.fasterOf] makes a pair, or null. */
-    private fun otherOf(id: String): ModelSpec? = byId(id)?.let { s -> s.fasterOf?.let { byId(it) } ?: fasterFileOf(id) }
+    private fun otherOf(id: String): ModelSpec? = byId(id)?.let { s -> s.fasterOf?.let { byId(it) } ?: builtIn.firstOrNull { it.fasterOf == id } }
 
-    /** ⭐ The id to run in place of [id]: its pair's other model, when [id] is not on the phone and that one is. Null = [id] as it is. */
+    /**
+     * ⭐ The id to run in place of [id]: its pair's other model, when [id] is not on the phone and that one is. Null = [id] as it is.
+     * ⚠ The pair alone: both draw in 4 steps. 6 to 8 steps is another picture and another wait, so it never stands in for them.
+     */
     fun hereInstead(context: Context, id: String): String? {
         val other = otherOf(id) ?: return null
         return other.id.takeIf { byId(id)?.installed(context) != true && other.installed(context) }
     }
 
-    /** ⭐ Of a pair, the one a new download gets on this phone; any other model is itself. */
-    fun toDownload(spec: ModelSpec, caps: DeviceProbe.Caps = DeviceProbe.caps()): ModelSpec {
-        val other = otherOf(spec.id) ?: return spec
-        val fast = if (spec.fasterOf != null) spec else other
-        return if (offersFaster(fast, caps)) fast else if (fast === spec) other else spec
-    }
+    /**
+     * ⭐ What a flow that names [spec] is offered when it is not here: the 4-step model for its Fast file, which only its own row in the window
+     * downloads, and for [ModelSpec.retired]. Any other model is itself.
+     */
+    fun toDownload(spec: ModelSpec): ModelSpec = (if (spec.retired) MossModes.FOUR else spec.fasterOf)?.let { byId(it) } ?: spec
 
     /** ⭐ The catalogue models listing [f] (same url, name, size) in any build: [ModelSpec.lentBy]'s candidates. */
     fun listers(f: RemoteFile): List<ModelSpec> = byFile[Triple(f.url, f.name, f.bytes)].orEmpty()
@@ -2333,9 +2467,11 @@ object ModelCatalog {
     const val H3 = "h3"
 
     /**
-     * ⭐⭐ **MiniMax H3** (MiniMax, MiniMax H3 Community License; `NOTICE`), as FastVideo's FastH3 4-step Preview v1 Dense:
-     * a video WITH SOUND (speech, effects, music) from text, one DiT over video and stereo audio tokens
-     * (`docs/MINIMAX-H3.md`). Our Q4_0 of Gestura's FastH3 GGUF (the NPU runs Q4_0, not their Q4_K), Gestura's Q8_0 video VAE,
+     * ⭐⭐ **MiniMax H3** (MiniMax, MiniMax H3 Community License; `NOTICE`), as MiniMax's own weights with lightx2v's 4-step
+     * turbo LoRA v1.3 merged in ([H3_TURBO_DIT]), or, where it was installed before that, FastVideo's FastH3 4-step Preview v1
+     * Dense ([H3_FAST_DIT]): a stand-in that goes on working ([ModelSpec.missing]) and is offered the newer file ([ModelSpec.updateBytes]).
+     * A video WITH SOUND (speech, effects, music) from text, one DiT over video and stereo audio tokens
+     * (`docs/MINIMAX-H3.md`). Our Q4_0 of either (the NPU runs Q4_0), Gestura's Q8_0 video VAE,
      * Comfy's fp32 audio VAE, and Qwen3-VL-4B as the text encoder through NicoLab28's ClipProj v3.1 (MIT) in place of
      * H3's own 32B (the user's call, 2026-10-29: 2.4 GB against 13 GB, the same scene). The 4B is Krea 2's when Krea 2
      * is installed ([ModelSpec.partsFrom]). 4 steps, euler, CFG 1, 24 fps on a 17k+5 frame grid ([npu.H3Node]).
@@ -2350,27 +2486,91 @@ object ModelCatalog {
         partsFrom = "krea2_turbo",
         minArch = DIT_GGML_MIN_ARCH,
         minRamBytes = Prefs.RAM_12GB_CLASS_BYTES,
-        files = listOf(
-            RemoteFile(HF + "AbrahamPJ/fasth3-dense-v1-q4_0-gguf/resolve/main/fasth3_dense_v1_euler4_q4_0.gguf", "dit.gguf", 11_583_540_608L),
-            RemoteFile(HF + "ZawShiShawn/Gestura-MiniMax-H3-VAE-GGUF/resolve/main/split/vae/minimax_h3_video_vae_Q8_0.gguf", "vae.gguf", 2_936_962_688L),
-            RemoteFile(HF + "Comfy-Org/MiniMax-H3/resolve/main/vae/minimax_h3_audio_vae_fp32.safetensors", "audio_vae.safetensors", 605_254_808L),
-            RemoteFile(HF + "NicoLab28/ClipProj-MiniMax-H3/resolve/main/mmh3-4b-ClipProj-v3.1.safetensors", H3_CLIPPROJ, 26_256_128L),
-            RemoteFile(HF + "bartowski/Qwen_Qwen3-VL-4B-Instruct-GGUF/resolve/main/Qwen_Qwen3-VL-4B-Instruct-Q4_0.gguf", "llm.gguf", 2_375_774_112L),
-        ),
+        files = listOf(H3_TURBO_DIT) + H3_PARTS,
+        // ⚠ The turbo file first: what a new download takes, and what an installed FastH3 is offered.
+        builds = listOf(listOf(H3_TURBO_DIT) + H3_PARTS, listOf(H3_FAST_DIT) + H3_PARTS).map { f ->
+            Build(TIER_DIT, "", f.sumOf { it.bytes }, DIT_GGML_MIN_ARCH, ditVtcmFloor(DIT_GGML_MIN_ARCH), minRamBytes = Prefs.RAM_12GB_CLASS_BYTES, files = f)
+        },
     ).copy(
+        offersUpdate = true,
         licence = ModelLicence(R.string.licence_h3_title, R.string.licence_h3_terms, "https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/LICENSE"),
+    )
+
+    /** ⭐ MiniMax H3's DiT: the base with lightx2v's 4-step LoRA v1.3 merged, Q4_0. ⚠ It needs [H3_TURBO_SHIFT] sent with every clip. */
+    private val H3_TURBO_DIT: RemoteFile get() = RemoteFile(
+        HF + "AbrahamPJ/minimax-h3-turbo-q4_0-gguf/resolve/main/h3_turbo_4step_v13_q4_0.gguf", "dit.gguf", H3_TURBO_DIT_BYTES,
+        sha256 = "43b79aea0b24087b420ff2def959d723334bc9edf05a3c27d532a572c62c2571",
+    )
+    internal const val H3_TURBO_DIT_BYTES = 11_564_176_320L
+
+    /** ⭐ …and FastH3's, offered until the turbo file: its time table holds the steps of the engine's own shift 12 only. */
+    private val H3_FAST_DIT: RemoteFile get() = RemoteFile(
+        HF + "AbrahamPJ/fasth3-dense-v1-q4_0-gguf/resolve/main/fasth3_dense_v1_euler4_q4_0.gguf", "dit.gguf", 11_583_540_608L,
+    )
+
+    /** ⭐ The turbo LoRA's video shift. The sound's is 3 in the engine for every H3. */
+    private const val H3_TURBO_SHIFT = 6.0
+
+    /**
+     * ⚠⚠ The video shift [spec]'s clips need sent, by the FILE in [dir] and never by the model: the other shift makes a wrong
+     * picture and no error. ⚠ The exact size: a person's own GGUF and FastH3 keep the engine's. ⭐ H3 Reference goes by the LoRA a launch
+     * sends ([ModelSpec.ownLoraFile]): 6 with v1.0, the engine's with v0.1.
+     */
+    fun videoShift(spec: ModelSpec, dir: File): Double? =
+        H3_TURBO_SHIFT.takeIf { isH3Turbo(spec, dir) || (spec.id == MINIMAX_H3_REF.id && spec.ownLoraFile(dir)?.name == H3_REF_LORA) }
+
+    /** ⭐ [dir] holds H3's turbo file, by its exact size: [videoShift]'s rule. */
+    fun isH3Turbo(spec: ModelSpec?, dir: File): Boolean =
+        spec?.id == MINIMAX_H3.id && File(dir, CustomModels.DIT_GGUF).length() == H3_TURBO_DIT_BYTES
+
+    /** ⭐ An H3 whose fused blocks a phone has run ([BackendProcess.h3FusedEnv]): the turbo file, and H3 Image's own. ⚠ Not an import. */
+    fun h3FusedRan(spec: ModelSpec?, dir: File): Boolean = isH3Turbo(spec, dir) || spec?.id == "minimax_h3_image"
+
+    /** ⭐ H3's files beside its DiT, the same for both. */
+    private val H3_PARTS: List<RemoteFile> get() = listOf(
+        RemoteFile(HF + "ZawShiShawn/Gestura-MiniMax-H3-VAE-GGUF/resolve/main/split/vae/minimax_h3_video_vae_Q8_0.gguf", "vae.gguf", 2_936_962_688L),
+        RemoteFile(HF + "Comfy-Org/MiniMax-H3/resolve/main/vae/minimax_h3_audio_vae_fp32.safetensors", "audio_vae.safetensors", 605_254_808L),
+        RemoteFile(HF + "NicoLab28/ClipProj-MiniMax-H3/resolve/main/mmh3-4b-ClipProj-v3.1.safetensors", H3_CLIPPROJ, 26_256_128L),
+        RemoteFile(HF + "bartowski/Qwen_Qwen3-VL-4B-Instruct-GGUF/resolve/main/Qwen_Qwen3-VL-4B-Instruct-Q4_0.gguf", "llm.gguf", 2_375_774_112L),
     )
 
     /** ⭐ ClipProj's file in an H3 package: FastH3's backend reads it by name, H3 Image's launch passes its path. */
     const val H3_CLIPPROJ = "clipproj.safetensors"
 
-    /** ⭐ H3 Reference's own LoRA ([ModelSpec.ownLora]): Comfy-Org's 4-step turbo for the Ref2VA DiT. */
-    const val H3_REF_LORA = "ref2v_turbo4.safetensors"
+    /** ⭐ H3 Reference's own LoRA ([ModelSpec.ownLora]): lightx2v's 4-step turbo v1.0 for the Ref2VA DiT. ⚠ It needs [H3_TURBO_SHIFT] ([videoShift]). */
+    const val H3_REF_LORA = "ref2v_turbo4_v10.safetensors"
+
+    /** ⭐ …and v0.1, which runs on the engine's own shift: where it is installed it goes on until Update. ⚠ Both files are of ONE size: only the name tells them apart. */
+    const val H3_REF_LORA_OLD = "ref2v_turbo4.safetensors"
+    private const val H3_REF_LORA_BYTES = 1_956_193_000L
+
+    /** The old LoRA in [dir] goes once the build that replaces it is whole ([whole]). True = it was deleted. ⚠ Only at the exact size. */
+    internal fun reclaimOldH3RefLora(dir: File, whole: Boolean): Boolean =
+        whole && File(dir, H3_REF_LORA_OLD).let { it.length() == H3_REF_LORA_BYTES && it.delete() }
+
+    /** Everything of H3 Reference but its LoRA. */
+    private val H3_REF_REST: List<RemoteFile> get() = listOf(
+        RemoteFile(HF + "AbrahamPJ/minimax-h3-ref2va-pruned-q4_0-gguf/resolve/main/h3_ref2va_pruned_q4_0.gguf", "dit.gguf", H3_REF_DIT_BYTES),
+        RemoteFile(HF + "bartowski/Qwen_Qwen3-VL-4B-Instruct-GGUF/resolve/main/mmproj-Qwen_Qwen3-VL-4B-Instruct-f16.gguf", "llm_vision.gguf", 836_180_256L),
+        // ⭐ FastH3's parts, all but its DiT: borrowed when FastH3 holds them ([ModelSpec.borrows]), as Fun Control lists
+        // Wan's, so H3 Reference on its own installs whole instead of failing at launch (GitHub #93).
+    ) + MINIMAX_H3.files.filter { it.name != "dit.gguf" }
+
+    private val H3_REF_FILES: List<RemoteFile> get() = listOf(
+        RemoteFile(
+            HF + "lightx2v/Minimax-h3-Turbo/resolve/main/minimax_h3_ref2v_turbo_4step_v1.0_768p_comfyui_bf16.safetensors", H3_REF_LORA, H3_REF_LORA_BYTES,
+            sha256 = "b4da466e43588004097dfbcde245ccc439c34a26bc997cb76a0b53a1d549ea0d",
+        ),
+    ) + H3_REF_REST
+
+    private val H3_REF_FILES_OLD: List<RemoteFile> get() = listOf(
+        RemoteFile(HF + "Comfy-Org/MiniMax-H3/resolve/main/loras/minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors", H3_REF_LORA_OLD, H3_REF_LORA_BYTES),
+    ) + H3_REF_REST
 
     /**
      * ⭐⭐ **MiniMax H3 Reference** (GitHub #82): H3's Ref2VA weights, a clip that keeps a PICTURE's subject in a new
      * scene, with sound. Abiray's pruned Ref2VA Q4_K_M requantized to the NPU's Q4_0 (ours, on AbrahamPJ's Hugging Face,
-     * as FastH3's is), run at 4 steps by Comfy-Org's ref2v turbo LoRA ([H3_REF_LORA]). Everything else is FastH3's
+     * as FastH3's is), run at 4 steps by lightx2v's ref2v turbo LoRA ([H3_REF_LORA]). Everything else is FastH3's
      * ([ModelSpec.partsFrom], backend 055): the encoder, both VAEs, ClipProj; plus bartowski's Qwen3-VL-4B vision tower,
      * which reads the picture as Picture 1 (sd.cpp's H3 conditioner). Chosen by [npu.H3Node] when a reference is wired.
      */
@@ -2380,16 +2580,16 @@ object ModelCatalog {
         ownDitParts = true,
         partsFrom = "minimax_h3_fast",
         ownLora = H3_REF_LORA,
+        ownLoraOlder = H3_REF_LORA_OLD,
         minArch = DIT_GGML_MIN_ARCH,
         minRamBytes = Prefs.RAM_12GB_CLASS_BYTES,
-        files = listOf(
-            RemoteFile(HF + "AbrahamPJ/minimax-h3-ref2va-pruned-q4_0-gguf/resolve/main/h3_ref2va_pruned_q4_0.gguf", "dit.gguf", H3_REF_DIT_BYTES),
-            RemoteFile(HF + "bartowski/Qwen_Qwen3-VL-4B-Instruct-GGUF/resolve/main/mmproj-Qwen_Qwen3-VL-4B-Instruct-f16.gguf", "llm_vision.gguf", 836_180_256L),
-            RemoteFile(HF + "Comfy-Org/MiniMax-H3/resolve/main/loras/minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors", H3_REF_LORA, 1_956_193_000L),
-            // ⭐ FastH3's parts, all but its DiT: borrowed when FastH3 holds them ([ModelSpec.borrows]), as Fun Control lists
-            // Wan's, so H3 Reference on its own installs whole instead of failing at launch (GitHub #93).
-        ) + MINIMAX_H3.files.filter { it.name != "dit.gguf" },
+        files = H3_REF_FILES,
+        // ⚠ The newer LoRA first, as [MINIMAX_H3]'s two files.
+        builds = listOf(H3_REF_FILES, H3_REF_FILES_OLD).map { f ->
+            Build(TIER_DIT, "", f.sumOf { it.bytes }, DIT_GGML_MIN_ARCH, ditVtcmFloor(DIT_GGML_MIN_ARCH), minRamBytes = Prefs.RAM_12GB_CLASS_BYTES, files = f)
+        },
     ).copy(
+        offersUpdate = true,
         partsChain = true,
         licence = ModelLicence(R.string.licence_h3_title, R.string.licence_h3_terms, "https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/LICENSE"),
     )

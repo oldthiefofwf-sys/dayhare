@@ -22,7 +22,6 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.Surface
@@ -178,8 +177,36 @@ data class RunLogState(
      * [decoding]. 0 when that has not happened.
      */
     val decodedMs: Long = 0L,
+    /** ⭐ This node drew or measured something beside its picture first ([beside]), so its times are not the model's. */
+    val besideSeen: Boolean = false,
 ) {
     val running: Boolean get() = startedAtMs > 0L
+
+    /**
+     * ⭐ The count is not the picture's: the person drawn once without the pose, and measured ([com.abrah.nightmare.OwnBody]). The label
+     * says so with its own count; the bar stays in the preparing part, or it ran forward here and fell back when the picture began.
+     */
+    val beside: Boolean get() = phase == com.abrah.nightmare.OwnBody.DRAWING || phase == com.abrah.nightmare.OwnBody.MEASURING
+
+    /** ⭐ What the node's own small bar draws of a count: nothing done yet while it is [beside] the picture. */
+    fun nodeStep(step: Int, total: Int): Pair<Int, Int> = (if (beside) 0 else step) to total
+
+    /** ⭐ The state after the count [step] of [total] lands at [clock] (`elapsedRealtime`) on the node called [name]. */
+    fun counted(name: String, step: Int, total: Int, asked: Int?, clock: Long): RunLogState {
+        if (beside) return copy(now = name, step = step to total, askedSteps = asked, decodeFromMs = 0L, decodedMs = 0L, besideSeen = true)
+        // ⭐ TG-019: a DiT's last step landed, so its decode starts now and the bar's last slot fills by time from here.
+        // A repeat of the same count keeps the first time; any other count is not the decode.
+        val decodeFrom = when {
+            !(lastIsDecode && step >= 1 && step == total - 1) -> 0L
+            decodeFromMs > 0L && this.step == (step to total) -> decodeFromMs
+            else -> clock
+        }
+        return copy(
+            now = name, step = step to total, askedSteps = asked,
+            prepMs = prepMs ?: if (step >= 1 && progressKey != null) clock - clockOrigin() else null,
+            decodeFromMs = decodeFrom, decodedMs = decodedAfter(step, total, clock),
+        )
+    }
 
     /**
      * ⭐ [decodedMs] after the count [step] of [total] lands at [clock] (`elapsedRealtime`), this state being the one
@@ -225,7 +252,7 @@ data class RunLogState(
         if (stepsDone && progressKey == null && step == null) return 1f
         val origin = if (clockFromMs > 0L) clockFromMs - startedAtMs else 0L
         val decodingFor = if (decoding && decodeFromMs > 0L) elapsedMs - (decodeFromMs - startedAtMs) else null
-        return RunProgress.fraction(step, elapsedMs - origin, split ?: RunProgress.of(progressKey), decodingFor)
+        return RunProgress.fraction(step.takeUnless { beside }, elapsedMs - origin, split ?: RunProgress.of(progressKey), decodingFor)
     }
     val idle: Boolean get() = !running && lines.isEmpty() && totalMs == null
 
@@ -236,8 +263,10 @@ data class RunLogState(
      */
     val stepLabel: String?
         get() = step?.takeIf { it.second > 0 && !preparing }?.let { (s, t) ->
-            // ⭐ A phase counts real things (frames), so it says how many: "pose 12/49".
-            phase?.let { "$it $s/$t" }
+            // ⭐ A phase counts real things (frames, a song's tokens), so it says how many: "12/49 · pose".
+            // ⚠ The count comes FIRST, as in the decode's "28/28 · decoding": a line too narrow for all of it cuts the end,
+            // and the end was the number ("writing the melody 250/...", the user, 2026-12-26).
+            phase?.let { "$s/$t · $it" }
                 ?: askedSteps?.takeIf { it + 1 == t && s <= it }?.let { "$s/$it · ${s * 100 / t}%" }
                 ?: "${s * 100 / t}%"
         }
@@ -500,8 +529,10 @@ fun RunLogPanel(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            // ⚠ Weighted and wrapping: unweighted, a long name with its count took the whole row and left the clock no width.
             Text(
-                when {
+                modifier = Modifier.weight(1f).padding(end = 8.dp),
+                text = when {
                     // ⚠ A percentage, not "step n/m" -- see [RunLogState.step].
                     state.now != null && state.stepLabel != null -> "${state.now}  ${state.stepLabel(androidx.compose.ui.platform.LocalContext.current)}"
                     // ⭐ Item 88: a sampler loading and reading its prompt says so, rather than "0/8 · 0%" for 13 s.
@@ -591,8 +622,8 @@ fun RunLogPanel(
                     }
                     shown?.let {
                         com.abrah.nightmare.ui.ErrorDetails(
-                            it, onDismiss = { shown = null },
-                            title = if (failed != null) R.string.err_details else R.string.full_log,
+                            it, if (failed != null) com.abrah.nightmare.ErrorReport.Kind.ERROR else com.abrah.nightmare.ErrorReport.Kind.LOG,
+                            onDismiss = { shown = null },
                         )
                     }
                 }
@@ -625,9 +656,9 @@ fun RunLogPanel(
         // ⭐⭐ Item 88 (the user, 2026-11-19): ONE determinate bar for the whole run ([RunLogState.fraction]), no
         // indeterminate sweep (a tester read it as a jump to 80 %).
         if (state.running) {
-            LinearProgressIndicator(
-                progress = { state.fraction(elapsed) },
-                modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
+            com.abrah.nightmare.ui.StudioLinearProgress(
+                { state.fraction(elapsed) },
+                modifier = Modifier.fillMaxWidth(), thickness = 6.dp,
             )
         }
 
@@ -757,7 +788,7 @@ private const val AUTOSCROLL_SLACK = 24
 internal const val MAX_LINES = 40
 
 /** How a finished node reads in the log. */
-fun runLineOf(id: String, outcome: Outcome, ms: Long, detail: String): RunLine = RunLine(
+fun runLineOf(id: String, outcome: Outcome, ms: Long, detail: String, waits: Boolean = false): RunLine = RunLine(
     id = id,
     text = when (outcome) {
         // ⚠⚠ The DETAIL is shown, not dropped. It used to be kept only for a
@@ -774,9 +805,10 @@ fun runLineOf(id: String, outcome: Outcome, ms: Long, detail: String): RunLine =
         // model rather than a stale cache.
         Outcome.CACHED -> "cached" + brief(detail)
         Outcome.FAILED -> "failed: $detail"
-        Outcome.BLOCKED -> "blocked: $detail"
+        // ⭐ Waiting for the person ([com.abrah.nightmare.NeedsInput]): the sentence says what to do, and it is no fault, so not in red.
+        Outcome.BLOCKED -> if (waits) detail else "blocked: $detail"
     },
-    bad = outcome == Outcome.FAILED || outcome == Outcome.BLOCKED,
+    bad = outcome == Outcome.FAILED || outcome == Outcome.BLOCKED && !waits,
 )
 
 /**
@@ -924,7 +956,8 @@ internal fun SeedChipRow(
     // ⭐ One sampler's picture and Fix seeds side by side; several samplers fold into the summary.
     if (seeds.map { it.nodeId }.distinct().size == 1) seeds.forEach { chip(it) } else SeedsSummary(seeds, chip)
     cards?.let { RunBarCards(it) }
-    ram?.let { RamPill(it) } }
+    ram?.let { RamPill(it) }
+    }
 }
 
 /**

@@ -52,8 +52,13 @@ class PromptScrollTest {
     private var tick by mutableIntStateOf(0)
     private var writes = 0
 
-    private fun show() {
-        rule.setContent {
+    @androidx.compose.runtime.Composable
+    private fun themed(material3: Boolean?, content: @androidx.compose.runtime.Composable () -> Unit) =
+        if (material3 == null) content() else com.abrah.nightmare.ui.NightmareTheme(darkTheme = true, material3 = material3, content = content)
+
+    /** [material3] null: no theme at all; else the app's own, with that switch off or on. */
+    private fun show(material3: Boolean? = null) {
+        rule.setContent { themed(material3) {
             Box(Modifier.height(500.dp)) {
                 NodeInspectorBody(
                     nodeId = "prompt",
@@ -64,21 +69,21 @@ class PromptScrollTest {
                     onReset = {},
                 )
             }
-        }
+        } }
         rule.onNode(field).performSemanticsAction(SemanticsActions.RequestFocus)
         rule.waitForIdle()
     }
 
     private var field = hasSetTextAction() and hasText("Sentence number 1 of", substring = true)
 
-    /** How far the text is scrolled inside its box, from the box's own scroller. */
+    /** How far the text is scrolled inside its box, from the box's own scroller. ⚠ `getChildren$` ends in the name of Compose's module: another in 1.7, 1.12 and 1.13. */
     private fun inside(): Float {
         fun find(n: Any): Any? {
             val mods = (n as androidx.compose.ui.layout.LayoutInfo).getModifierInfo()
             mods.firstOrNull { it.modifier.javaClass.simpleName == "VerticalScrollLayoutModifier" }?.let { m ->
                 return m.modifier.javaClass.getDeclaredField("scrollerPosition").apply { isAccessible = true }.get(m.modifier)
             }
-            val kids = n.javaClass.methods.first { it.name == "getChildren\$ui_release" }.invoke(n) as List<*>
+            val kids = n.javaClass.methods.first { it.name.startsWith("getChildren\$") }.invoke(n) as List<*>
             return kids.firstNotNullOfOrNull { it?.let(::find) }
         }
         val s = find(rule.onNode(field).fetchSemanticsNode().layoutInfo)!!
@@ -111,15 +116,25 @@ class PromptScrollTest {
 
     /** ⚠ The page redraws while a run counts, a preview arrives or a flow is saved: here after every movement. */
     @Test
-    fun aHandleDraggedThroughALongPromptIsNotThrownBack() {
-        show()
+    fun aHandleDraggedThroughALongPromptIsNotThrownBack() = drag(null, 14)
+
+    /** As the app draws it: its type makes the text taller, so the way to the last line is longer. */
+    @Test
+    fun norInTheAppsOwnTheme() = drag(false, 24)
+
+    /** The "Material 3 style" field takes another shape and other type: given anew each time, they would draw it again. */
+    @Test
+    fun norWithTheMaterial3Style() = drag(true, 24)
+
+    private fun drag(material3: Boolean?, movements: Int) {
+        show(material3)
         select(0, 0)
         rule.onNode(field).performTouchInput {
             down(Offset(120f, 200f)); advanceEventTime(viewConfiguration.longPressTimeoutMillis + 100); up()
         }
         rule.onNode(endHandle).performTouchInput { down(center) }
         var at = 0f
-        repeat(14) { i ->
+        repeat(movements) { i ->
             rule.onNode(endHandle).performTouchInput { moveBy(Offset(1f, 22f)) }
             redraw()
             assertTrue("movement $i: ${inside()} after $at", inside() >= at)

@@ -31,12 +31,12 @@ class ComfyImportTest {
         else -> "$a" == "$b"
     }
 
-    /** Ten official templates, each in both formats: every node, wire and value comes to the same. */
+    /** Eleven official templates, each in both formats: every node, wire and value comes to the same. */
     @Test fun theOfficialTemplatesComeToTheirApiFormat() {
         val wrong = ArrayList<String>()
         for (name in listOf(
             "flux_dev_checkpoint_example", "flux_dev_full_text_to_image", "flux_fill_outpaint_example", "image_fibo2_edit_turbo_pe", "image_flux2_klein_image_edit_4b_distilled",
-            "image_krea2_turbo_t2i", "image_moss_image_t2i", "image_qwen_image_2_1_image_edit", "image_sdxl_simple", "image_z_image_turbo",
+            "audio_ace_music_flash", "image_krea2_turbo_t2i", "image_moss_image_t2i", "image_qwen_image_2_1_image_edit", "image_sdxl_simple", "image_z_image_turbo",
         )) {
             val want = res(name)
             val got = ComfyWebForm.read(res("web/$name")).nodes

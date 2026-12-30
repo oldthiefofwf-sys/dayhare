@@ -1,6 +1,6 @@
 # 支持的 ComfyUI 节点
 
-一共 153 个，都是 ComfyUI 自带的常用节点，名字和输入跟 ComfyUI 一样（对照的是 ComfyUI 0.50.0）。手机上 `GET /comfy/object_info` 返回的就是这份清单，另外还带着手机上装了的模型和 LoRA。
+一共 158 个，都是 ComfyUI 自带的常用节点，名字和输入跟 ComfyUI 一样（对照的是 ComfyUI 0.50.0）。手机上 `GET /comfy/object_info` 返回的就是这份清单，另外还带着手机上装了的模型和 LoRA。
 
 不在清单里的节点会在开始画之前被拒绝，并说明是哪个节点、换成什么。
 
@@ -13,7 +13,7 @@
 | `CLIPLoader`、`DualCLIPLoader` | 单独的文本编码器，真的会换上。`DualCLIPLoader` 给 FLUX.1 用 |
 | `VAELoader` | 单独的 VAE，真的会换上 |
 | `LoraLoader`、`LoraLoaderModelOnly` | 一个 LoRA 只有一个强度，用 `strength_model` |
-| `ControlNetLoader`、`SetUnionControlNetType` | canny、depth、openpose，只配 SD 1.5 Swap 和 SDXL Swap 模型 |
+| `ControlNetLoader`、`SetUnionControlNetType` | SD 1.5 Swap 和 SDXL Swap 模型用 canny、depth、openpose；Anima 2B（Turbo 1.1、Turbo 1.2b）用 depth、openpose（同一个文件），Anima 2.9B 不能用 |
 | `UpscaleModelLoader` | 放大模型 |
 
 ## 提示词和条件
@@ -28,7 +28,7 @@
 | `ReferenceLatent`、`ReferenceMultiLatent` | 参考图，改图用，最多 4 张 |
 | `FluxKontextImageScale`、`FluxKontextMultiReferenceLatentMethod` | 前者缩放参考图；后者没有作用 |
 | `InpaintModelConditioning` | 局部重绘，能重绘的模型都能用 |
-| `ControlNetApply`、`ControlNetApplyAdvanced` | 一次一个，强度 0 到 2，每一步都生效 |
+| `ControlNetApply`、`ControlNetApplyAdvanced` | 一次一个，强度 0 到 2。Anima 上 `end_percent` 有效（作者建议 0.5），`start_percent` 无效；别的模型每一步都生效 |
 | `TextEncodeQwenImageEdit`、`TextEncodeQwenImageEditPlus`、`TextEncodeQwenImage21` | Qwen 的提示词加参考图 |
 | `TextEncodeFibo2`、`MiniMaxH3ImageConditioning` | Fibo 2、MiniMax H3 Image 自己的提示词节点 |
 
@@ -80,7 +80,7 @@
 
 | 节点 | 说明 |
 |---|---|
-| `LoadBackgroundRemovalModel`、`RemoveBackground` | 要先装 RMBG 3.0。得到的遮罩里白色是主体，接 `InvertMask` 和 `JoinImageWithAlpha` 就是抠好的图 |
+| `LoadBackgroundRemovalModel`、`RemoveBackground` | 要先装 BiRefNet（快，什么手机都行）或 RMBG 3.0（更细，约一分钟）。得到的遮罩里白色是主体，接 `InvertMask` 和 `JoinImageWithAlpha` 就是抠好的图 |
 
 ## 视频
 
@@ -102,6 +102,9 @@
 | 节点 | 说明 |
 |---|---|
 | `TextEncodeAceStepAudio1.5`、`EmptyAceStep1.5LatentAudio` | ACE-Step 1.5 写歌：风格、歌词、速度、调；长度 5 到 180 秒 |
+| `TextEncodeAceMusicFlash`、`EmptyAceMusicFlashLatentAudio` | ACE-Music V1 Flash 写歌：风格描述、歌词；长度 5 到 180 秒。速度和调写进风格描述里。模型用 `CheckpointLoaderSimple` 加载，`KSampler` 选 `ab3` 或 `euler` |
+| `AceMusicFlashGenerateABC` | 让 ACE-Music V1 Flash 先写谱再唱。只能接到上面那个节点，乐谱的文字看不到，自己写的 ABC 谱也接不进去 |
+| `SampleAceMusicFlash` | ACE-Music V1 Flash 的旧采样器，新流程用 `KSampler` |
 | `VAEDecodeAudio`、`VAEDecodeAudioTiled` | 歌，或者 MiniMax H3 视频自带的声音 |
 | `SaveAudioAdvanced`、`SaveAudio`、`SaveAudioMP3`、`PreviewAudio` | 输出，都存成 M4A（AAC） |
 
@@ -111,7 +114,7 @@
 
 ## 文字、数字、开关
 
-`PrimitiveInt`、`PrimitiveFloat`、`PrimitiveBoolean`、`PrimitiveString`、`PrimitiveStringMultiline`、`StringConcatenate`、`StringReplace`、`ComfyNumberConvert`、`ResolutionSelector`、`ComfySwitchNode`、`InvertBooleanNode`、`PreviewAny`
+`PrimitiveInt`、`PrimitiveFloat`、`PrimitiveBoolean`、`PrimitiveString`、`PrimitiveStringMultiline`、`SeedNode`、`StringConcatenate`、`StringReplace`、`ComfyNumberConvert`、`ResolutionSelector`、`ComfySwitchNode`、`InvertBooleanNode`、`PreviewAny`
 
 ## 不支持的
 

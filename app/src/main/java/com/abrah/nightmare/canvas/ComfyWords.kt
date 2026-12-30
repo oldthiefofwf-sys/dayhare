@@ -106,6 +106,8 @@ object ComfyWords {
         "EmptyHunyuanLatentVideo" to "空Latent视频（Hunyuan/Wan）", "Wan22ImageToVideoLatent" to "Wan 2.2图生视频Latent", "WanImageToVideo" to "Wan图生视频",
         "Wan22FunControlToVideo" to "Wan 2.2 Fun Control视频", "MiniMaxH3ImageToVideo" to "MiniMax H3图生视频", "MiniMaxH3ReferenceToVideo" to "MiniMax H3参考图生视频",
         "EmptyAceStep1.5LatentAudio" to "空Latent音频（ACE-Step 1.5）", "TextEncodeAceStepAudio1.5" to "歌曲文本编码（ACE-Step 1.5）",
+        "TextEncodeAceMusicFlash" to "歌曲生成（ACE Music Flash）", "AceMusicFlashGenerateABC" to "生成ABC乐谱（ACE Music Flash）",
+        "EmptyAceMusicFlashLatentAudio" to "空Latent音频（ACE Music Flash）", "SampleAceMusicFlash" to "采样器（ACE Music Flash，旧版）", "SeedNode" to "种子",
         "VAEDecodeAudio" to "VAE解码音频", "VAEDecodeAudioTiled" to "VAE解码音频（分块）", "LoadVideo" to "加载视频", "GetVideoComponents" to "获取视频内容",
         "CreateVideo" to "创建视频", "SaveVideo" to "保存视频", "SaveAudioAdvanced" to "保存音频", "SaveAudioMP3" to "保存音频（MP3，旧版）",
         "SaveAudio" to "保存音频（FLAC，旧版）", "PreviewAudio" to "预览音频",
@@ -159,7 +161,13 @@ object ComfyWords {
         "clip_vision_output" to "CLIP视觉输出", "ref_image_size" to "参考图尺寸", "audio_vae" to "音频VAE", "ref_video" to "参考视频", "ref_video_audio" to "参考视频的音频", "ref_audio" to "参考音频",
         "seconds" to "秒数", "tags" to "风格", "lyrics" to "歌词", "bpm" to "速度（BPM）", "duration" to "时长（秒）", "timesignature" to "拍号", "language" to "语言", "keyscale" to "调式",
         "generate_audio_codes" to "先规划旋律", "cfg_scale" to "规划CFG", "temperature" to "温度",
-    )
+        "caption" to "风格描述", "use_abc" to "先写乐谱", "abc" to "ABC乐谱", "plan" to "歌曲规划", "plan_mode" to "规划方式", "max_abc_tokens" to "乐谱最大长度", "loop_depth" to "循环深度",
+    ) + flashWords()
+
+    /** ⭐ What ACE Music Flash's writers are sampled with: the five numbers of each of the three things they write. */
+    private fun flashWords(): Map<String, String> = listOf("music" to "歌曲", "abc" to "乐谱", "plan" to "规划").flatMap { (w, zh) ->
+        listOf("temperature" to "温度", "top_k" to "top_k", "top_p" to "top_p", "repetition_penalty" to "重复惩罚", "penalty_window" to "惩罚范围").map { (k, v) -> "${w}_$k" to "$zh$v" }
+    }.toMap()
 
     /** ⚠ The same in Chinese. */
     internal val SAME: Set<String> = setOf(
@@ -171,8 +179,8 @@ object ComfyWords {
 
     // ⚠ What a setting is called in here is what [WORDS] calls it.
     internal val NOTES: Map<String, String> = mapOf(
-        "The same seed gives the same picture." to
-            "种子相同，画出来的图就相同。",
+        "The same seed gives the same result." to
+            "种子相同，结果就相同。",
         "1.0 on the distilled models (Z-Image Turbo, FLUX.2 Klein, Krea 2 Turbo…), about 7 on SD 1.5 and 5 on SDXL." to
             "蒸馏模型（Z-Image Turbo、FLUX.2 Klein、Krea 2 Turbo 等）用 1.0，SD 1.5 大约 7，SDXL 大约 5。",
         "1.0 makes a new picture. 0.4 to 0.8 keeps that much less of the one it starts from." to
@@ -181,8 +189,8 @@ object ComfyWords {
             "手机上的文本编码器：模型自带的（“模型编号/文件名”），或模型文件夹里 _text_encoders 下单独的 .gguf。",
         "The models installed on the phone, with their own text encoder and VAE." to
             "手机上装好的模型，带着各自的文本编码器和 VAE。",
-        "Lists every installed picture model, the DiT ones too (Z-Image, FLUX, Qwen…): its CLIP and VAE outputs are the model's own." to
-            "列出手机上所有的生图模型，DiT 类的（Z-Image、FLUX、Qwen 等）也在内。输出的 CLIP 和 VAE 是模型自带的。",
+        "Lists every installed picture model, the DiT ones too (Z-Image, FLUX, Qwen…), and ACE-Music V1 Flash: its CLIP and VAE outputs are the model's own." to
+            "列出手机上所有的生图模型（DiT 类的也在内）和 ACE-Music V1 Flash。输出的 CLIP 和 VAE 是模型自带的。",
         "weight_dtype does nothing: the phone runs the file in the precision it has." to
             "“数据类型”没有作用：文件是什么精度，手机就按什么精度跑。",
         "The text encoder really is swapped for the one named, when it is the same network in another file. type is not needed: the file says what it is." to
@@ -211,8 +219,20 @@ object ComfyWords {
             "歌词，用 [verse]、[chorus] 分段。没有人声就写 [Instrumental]。",
         "ACE-Step 1.5: the style, the words, the tempo and the key. generate_audio_codes false leaves the planner out: faster, and less true to the words." to
             "ACE-Step 1.5：风格、歌词、速度和调式。关掉“先规划旋律”会快一些，但歌词唱得没那么准。",
-        "The song of ACE-Step, or the sound MiniMax H3 makes with its clip." to
-            "ACE-Step 的歌，或 MiniMax H3 随视频一起生成的声音。",
+        "A song, or the sound MiniMax H3 makes with its clip." to
+            "一首歌，或 MiniMax H3 随视频一起生成的声音。",
+        "ACE-Music V1 Flash: the style and the words, in 30 languages. It plans the tempo and the key itself: say them in the caption. Made with ACE Music, https://acemusic.ai" to
+            "ACE-Music V1 Flash：写风格描述和歌词，能唱 30 种语言。速度和调式由它自己规划，想指定就写进风格描述里。",
+        "Wire abc into TextEncodeAceMusicFlash: the song then gets a score before its notes. The engine writes both in one run and keeps the score to itself, so there is no text of it to read or change." to
+            "把 ABC乐谱 接到“歌曲生成（ACE Music Flash）”，就会先写谱再唱。引擎一次写完，不会把乐谱交出来，所以看不到也改不了。",
+        "An empty song of so many seconds: wire the seconds of TextEncodeAceMusicFlash in." to
+            "一首空的歌：把“歌曲生成（ACE Music Flash）”的秒数接进来。",
+        "KSampler does the same." to "用 K采样器 也一样。",
+        "One seed for several nodes." to "给几个节点共用的一个种子。",
+        "Writes a score first and sings from it: slower." to "先写一份乐谱，再照着唱，会慢一些。",
+        "The style: genre, instruments, tempo, key, mood, voice and the language it sings in." to "风格：曲风、乐器、速度、调式、情绪、人声，还有用什么语言唱。",
+        "The words, with [Verse] and [Chorus] between them. Empty for an instrumental." to "歌词，用 [Verse] 和 [Chorus] 分段。留空就是纯音乐。",
+        "Seconds, 5 to 180 here. The song can end a little earlier." to "秒数，这里可以是 5 到 180。歌可能会提前一点结束。",
         "A video of the phone's, or one sent with POST /upload/image." to
             "手机里的视频，或用 POST /upload/image 上传的视频。",
         "images go to Wan22FunControlToVideo or CreateVideo; a single frame cannot be taken out." to
@@ -233,8 +253,8 @@ object ComfyWords {
             "整个 LoRA 只用一个强度，就是“模型强度”；引擎不能单独调文本编码器那部分。",
         "canny, depth or openpose; a file name that says one of them is taken for it." to
             "canny、depth 或 openpose。文件名里带着其中一个词，就当作那一种。",
-        "For \"SD 1.5 Swap\" and \"SDXL Swap\" models only: canny, depth and openpose." to
-            "只能用在“SD 1.5 Swap”和“SDXL Swap”模型上，有 canny、depth、openpose 三种。",
+        "\"SD 1.5 Swap\" and \"SDXL Swap\" models take canny, depth and openpose; Anima takes depth and openpose, from one file." to
+            "“SD 1.5 Swap”和“SDXL Swap”模型能用 canny、depth、openpose；Anima 能用 depth 和 openpose，是同一个文件。",
         "<lora:name:0.8> in the text also works." to
             "文字里也可以写 <lora:名字:0.8>。",
         "One prompt for both encoders. The size hints are the engine's own." to
@@ -247,16 +267,16 @@ object ComfyWords {
             "把两段提示词连成一段。",
         "The engine keeps FLUX.1's guidance at 3.5; no other model here reads one." to
             "引擎把 FLUX.1 的引导固定为 3.5，这里的其他模型都不看这个值。",
-        "Pictures to edit or to borrow from, for the edit models (FLUX.2, Qwen Image 2.1, FLUX.3, Fibo 2, MiniMax H3 Image): up to 4. On Anima the character of one or two pictures, with SnapRef installed." to
-            "要修改或参考的图片，给编辑模型用（FLUX.2、Qwen Image 2.1、FLUX.3、Fibo 2、MiniMax H3 Image），最多 4 张。用 Anima 时是一两张图里的角色，要先装 SnapRef。",
+        "Pictures to edit or to borrow from, for the edit models (FLUX.2, Qwen Image 2.1, FLUX.3, Fibo 2, MiniMax H3 Image): up to 4. On Anima the character of one or two pictures, on MOSS-Image (8 Elite or newer) of one, with SnapRef installed." to
+            "要修改或参考的图片，给编辑模型用（FLUX.2、Qwen Image 2.1、FLUX.3、Fibo 2、MiniMax H3 Image），最多 4 张。用 Anima 时是一两张图里的角色，用 MOSS-Image（骁龙 8 至尊版或更新）时是一张图里的角色，都要先装 SnapRef。",
         "The engine places reference pictures its own way." to
             "参考图怎么摆放由引擎自己决定。",
         "Works with every model that can inpaint here, not only the inpainting ones." to
             "这里能局部重绘的模型都可以用，不限于专门的重绘模型。",
         "One ControlNet a render; strength 0 to 2." to
             "一次生图只能用一个 ControlNet，强度 0 到 2。",
-        "One ControlNet a render, on every step; strength 0 to 2." to
-            "一次生图只能用一个 ControlNet，每一步都起作用，强度 0 到 2。",
+        "One ControlNet a render; strength 0 to 2. On Anima end_percent counts (its author suggests strength 0.8 and end_percent 0.5); the SD models have it on every step." to
+            "一次生图只能用一个 ControlNet，强度 0 到 2。用 Anima 时“结束位置”有效（作者建议强度 0.8、结束位置 0.5）；SD 模型每一步都起作用。",
         "A PC's speed setting: the phone's engine decides this itself." to
             "电脑上用来提速的设置，手机的引擎会自己决定。",
         "Let through at cfg 1.0, where it does nothing; refused above." to
@@ -293,8 +313,8 @@ object ComfyWords {
             "PNG 格式，每个通道 8 位。",
         "The result's long side is at most 4096: a larger picture is enlarged less than 4 times." to
             "结果的长边最大 4096，原图较大时放大不到 4 倍。",
-        "RMBG 3.0, installed in the app under Models." to
-            "RMBG 3.0，在“模型”页下载。",
+        "BiRefNet (seconds, any phone) or RMBG 3.0 (finer, about a minute), installed in the app under Models." to
+            "BiRefNet（几秒一张，什么手机都行）或 RMBG 3.0（更细，约一分钟），在“模型”页下载。",
         "White is the subject. To cut it out: InvertMask, then JoinImageWithAlpha." to
             "白色是主体。要抠出来，后面接“反转遮罩”，再接“合并图像和透明通道”。",
         "The new area takes the picture's edge colours, which the engine fills better than grey." to

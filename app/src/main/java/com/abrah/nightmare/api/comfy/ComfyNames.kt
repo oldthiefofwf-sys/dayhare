@@ -54,12 +54,15 @@ object ComfyNames {
 
     fun song(phone: ComfyPhone, wanted: String): Pick<ComfySong>? = match(wanted, phone.songModels()) { listOf(it.name, it.label) + OFFICIAL_MODELS[it.name].orEmpty() }
 
+    /** ⭐ A music model that is one file, as Load Checkpoint takes one; the others are Load Diffusion Model's ([ComfySong.flash]). */
+    fun songFile(phone: ComfyPhone, wanted: String): Pick<ComfySong>? = song(phone, wanted)?.takeIf { it.value.flash }
+
     private fun of(all: List<ModelSpec>, wanted: String) = match(wanted, all) { listOf(it.id, it.label) + OFFICIAL_MODELS[it.id].orEmpty() }
 
     fun lora(phone: ComfyPhone, wanted: String): Pick<String>? = match(wanted, phone.loras()) { listOf(it) }
 
-    /** ⭐ The phone has one kind of remover, so any network of that trade stands for it (`birefnet.safetensors` in ComfyUI's own template). */
-    fun remover(phone: ComfyPhone, wanted: String): Pick<ModelSpec>? = match(wanted, phone.removers()) { listOf(it.id, it.label) }
+    /** ⭐ `birefnet.safetensors` is ComfyUI's own template's: the phone's BiRefNet where it is there, and any network of that trade stands for another. */
+    fun remover(phone: ComfyPhone, wanted: String): Pick<ComfyRemover>? = match(wanted, phone.removers()) { listOf(it.id, it.label) }
         ?: phone.removers().firstOrNull()?.takeIf { Regex("(?i)birefnet|rmbg|matt|background|rembg|u2net|isnet").containsMatchIn(wanted) }?.let { Pick(it, it.id, false) }
 
     fun upscaler(phone: ComfyPhone, wanted: String): Pick<ComfyUpscaler>? =
@@ -235,6 +238,9 @@ internal object ComfySamplers {
 
     /** The samplers a video or music workflow is written with, for the lists of a phone that has such a model. */
     val CLIPS = listOf("euler", "lcm", "res_multistep", "uni_pc")
+
+    /** ⭐ …and the two of ACE-Music V1 Flash, its own first. */
+    val FLASH = listOf("ab3", "euler")
 
     val SCHEDULERS: List<String> = SCHEDULES.keys.toList() + "ddim_uniform"
 

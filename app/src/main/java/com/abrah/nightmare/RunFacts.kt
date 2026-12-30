@@ -34,6 +34,16 @@ object RunFacts {
         val hexMoss: Boolean = false,
         /** ⭐ A one-part clip's Keep colours: held or switched off; null where the switch does nothing ([com.abrah.nightmare.npu.WanParts.holds]). */
         val coloursHeld: Boolean? = null,
+        /** ⭐ Its parts went on from each other's latents ([com.abrah.nightmare.npu.WanParts.HELD]), where Keep colours does nothing. */
+        val partsWentOn: Boolean = false,
+        /** ⭐ [FinishNow]: "5/8", the step its picture ended after, of how many. */
+        val finished: String? = null,
+        /** ⭐ Words the app put into the prompt itself ([PoseWords]). */
+        val words: String? = null,
+        /** ⭐ [OwnBody]: the person its pose was to be drawn on, by [OwnBody.key]; null with the switch off. */
+        val person: String? = null,
+        /** …and the plain figure was taken all the same. */
+        val plainBody: Boolean = false,
     ) {
         /** ⭐ The live log's line. */
         val line: String get() = (listOfNotNull(model, where) + params).filter { it.isNotBlank() }.joinToString(" · ")
@@ -41,7 +51,7 @@ object RunFacts {
         /** ⭐ The full log's lines. */
         val full: List<String>
             get() = listOfNotNull(
-                (listOf(modelId?.let { "$model [$it]" } ?: model) + listOfNotNull(where) + params)
+                (listOf(modelId?.let { "$model [$it]" } ?: model) + listOfNotNull(where) + params + listOfNotNull(finished?.let { "finished early at step $it" }))
                     .filter { it.isNotBlank() }.joinToString(" · "),
                 engine?.let { "  engine: $it" },
                 memory.takeIf { it.isNotEmpty() }?.let { "  memory: " + it.joinToString("; ") },
@@ -88,6 +98,30 @@ object RunFacts {
     fun add(part: Part): String {
         parts += part
         return part.line
+    }
+
+    /** ⭐ [FinishNow]: the model that is drawing ended its picture after step [at] of [of]. */
+    @Synchronized
+    fun finishedEarly(at: Int, of: Int) {
+        if (parts.isNotEmpty()) parts[parts.lastIndex] = parts.last().copy(finished = "$at/$of")
+    }
+
+    /** ⭐ The clip that is made joins its parts by their latents ([com.abrah.nightmare.npu.WanParts.HELD]). */
+    @Synchronized
+    fun partsWentOn() {
+        if (parts.isNotEmpty()) parts[parts.lastIndex] = parts.last().copy(partsWentOn = true)
+    }
+
+    /** ⭐ [PoseWords]: the model that is drawing was told [words] as well. */
+    @Synchronized
+    fun wordsAdded(words: String) {
+        if (parts.isNotEmpty()) parts[parts.lastIndex] = parts.last().copy(words = words)
+    }
+
+    /** ⭐ [OwnBody]: the model that is drawing was to use the body of the person [key]; [plain] = it got the plain figure. */
+    @Synchronized
+    fun person(key: String, plain: Boolean) {
+        if (parts.isNotEmpty()) parts[parts.lastIndex] = parts.last().copy(person = key, plainBody = plain)
     }
 
     /** ⭐ A text the report must not carry: a score sung from the lyrics, a compiled layout. */
@@ -223,6 +257,18 @@ object RunFacts {
         plan.refCapPixels?.let { "references at ${"%.1f".format(java.util.Locale.ROOT, it / 1e6)} MP at most" },
         "Spectrum on".takeIf { spectrum },
     )
+
+    /**
+     * ⚠ Pure: which decoder a picture DiT's launch really got, read off its environment [env], and the person's choice ([full], [DitDecoder]). A real 8s Gen 4
+     * spent 275 of 408 s in the full one on its CPU, and its log did not say why (TG-085, 2026-12-28).
+     * ⚠ Null for what decodes another way: video, HexAnima's route ([ownRoute]).
+     */
+    fun decoder(family: Family?, env: Map<String, String>, full: Boolean, ownRoute: Boolean = false): String? {
+        if (family == null || family == Family.WAN || ownRoute) return null
+        val on = env["NM_DIT_BACKEND"]?.let { Regex("vae=([A-Za-z]+)").find(it)?.groupValues?.get(1) } ?: "HTP"
+        val where = when { on == "CPU" -> "CPU"; on.startsWith("GPU") -> "GPU"; else -> "NPU" }
+        return "decoder: ${if (env["NM_DIT_TAESD"].isNullOrEmpty()) "full" else "small"}, on the $where (${if (full) "Full" else "Auto"})"
+    }
 
     private fun gb(bytes: Long): String = "%.1f".format(java.util.Locale.ROOT, bytes / 1e9)
 

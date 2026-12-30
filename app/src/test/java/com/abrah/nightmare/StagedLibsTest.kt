@@ -49,19 +49,6 @@ class StagedLibsTest {
         assertEquals(1, StagedLibs.ditProblems(kt, tmp.newFolder(), true).size)
     }
 
-    /** ⭐ The music programs out of 1.6.487's APK are the pinned ones, stripped: they pass for those pins, and for no other. */
-    @Test fun aStrippedMusicProgramPassesForItsOwnPinOnly() {
-        val sums = Regex("([0-9a-f]{64})  lib/arm64-v8a/(\\S+)").findAll(File("../tools/stage_from_release.sh").readText())
-            .associate { it.groupValues[2] to it.groupValues[1] }
-        val pins = StagedLibs.musicPins(source("music/MusicEngine.kt"))
-        val differ = pins.filter { (name, sum) -> sums.getValue(name) != sum }
-        assertEquals(setOf("libace_synth.so", "libace_lm.so", "libyue_synth.so", "libyue_transcribe.so"), differ.keys)
-        for ((name, sum) in pins) assertTrue(name, StagedLibs.accepts(sum, sums.getValue(name)))
-        val (name, sum) = differ.entries.first()
-        assertTrue("another pin", !StagedLibs.accepts("0".repeat(64), sums.getValue(name)))
-        assertTrue("another file", !StagedLibs.accepts(sum, "0".repeat(64)))
-    }
-
     /** ⚠ A pin list the check cannot read must fail it, never pass it. */
     @Test fun noPinsIsAFailure() {
         assertEquals(1, StagedLibs.ditProblems("", tmp.newFolder(), false).size)
@@ -88,6 +75,14 @@ class StagedLibsTest {
         val music = com.abrah.nightmare.music.MusicEngine
         val want = music.FILES.associate { music.jniName(it.first) to it.third } + music.FLASH_FILES.associate { music.flashJniName(it.first) to it.third }
         assertEquals(want, StagedLibs.musicPins(source("music/MusicEngine.kt")))
+        // They are a download: a build without one of them is right, one with the unstripped files of before is not.
+        val dir = tmp.newFolder("jni")
+        assertEquals(emptyList<String>(), StagedLibs.musicProblems(source("music/MusicEngine.kt"), dir))
+        File(dir, "libace_synth.so").writeText("28 MB")
+        assertEquals(want.size, StagedLibs.musicProblems(source("music/MusicEngine.kt"), dir).size)
+        assertTrue("the wrong file itself", StagedLibs.musicProblems(source("music/MusicEngine.kt"), dir).any { "libace_synth.so" in it })
+        // The build for older cores has the same names and is only ever a download: bundled, it is a wrong file like any other.
+        for ((name, _, sha) in music.V82_FILES) assertTrue(name, StagedLibs.musicPins(source("music/MusicEngine.kt"))[music.jniName(name)].let { it != null && it != sha })
     }
 
     /** ⭐ Qwen Image 2.1's fused blocks are on in the engine and were checked in INT8 only: 16-bit must turn them off. */
@@ -111,6 +106,8 @@ class StagedLibsTest {
             val patches = StagedLibs.listedPatches(root, File(root, "backend-patches/dit/$list"))
             assertEquals(list, emptyList<String>(), StagedLibs.fusedProblems(patches, source("BackendProcess.kt")))
             assertEquals(list, emptyList<String>(), StagedLibs.snapRefProblems(patches, app))
+            // ⭐ Qwen's small decoder ([DitGpu.TAEQI21]): an engine without dit/290 cannot read its file, and the 8s chips have no other quick way.
+            assertTrue("$list has dit/290", "f16 = version == VERSION_QWEN_IMAGE_2_1" in patches)
         }
     }
 

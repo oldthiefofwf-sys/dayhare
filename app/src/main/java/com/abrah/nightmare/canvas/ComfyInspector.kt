@@ -130,6 +130,8 @@ internal fun ComfyKnobs(node: Node, type: ComfyCanvasNode, onSetParam: (String, 
         if (type.about.isNotBlank()) {
             Text(ComfyWords.note(context, type.about), style = NoteTextStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
+        // ⭐ Its licence asks for the link where the music is made.
+        if (type.def.cls == com.abrah.nightmare.api.comfy.ComfyClips.FLASH_PROMPT) FlashCredit()
         if (type.opensPicture) ComfyMaskControls(node) { onSetParam(node.id, ComfyCanvas.MASK, it) }
         val settings = type.settings(node)
         for (s in settings) {

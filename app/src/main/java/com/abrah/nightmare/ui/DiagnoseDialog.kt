@@ -5,7 +5,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -23,7 +22,7 @@ import com.abrah.nightmare.R
 @Composable
 fun DiagnoseDialog(step: Int, total: Int, what: String, report: String?, onCancel: () -> Unit, onClose: () -> Unit) {
     if (report != null) {
-        ErrorDetails(report, onDismiss = onClose, title = R.string.diagnose)
+        ErrorDetails(report, com.abrah.nightmare.ErrorReport.Kind.LOG, onDismiss = onClose, title = R.string.diagnose)
         return
     }
     AlertDialog(
@@ -32,8 +31,8 @@ fun DiagnoseDialog(step: Int, total: Int, what: String, report: String?, onCance
         title = { Text(stringResource(R.string.diagnose)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                LinearProgressIndicator(
-                    progress = { if (total == 0) 0f else (step - 1).coerceAtLeast(0) / total.toFloat() },
+                StudioLinearProgress(
+                    { if (total == 0) 0f else (step - 1).coerceAtLeast(0) / total.toFloat() },
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Text(
