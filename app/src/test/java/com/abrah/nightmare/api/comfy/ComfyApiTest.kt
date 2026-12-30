@@ -200,6 +200,7 @@ class ComfyApiTest {
             assertEquals("status" to "me", first.getString("type") to first.getJSONObject("data").getString("sid"))
             Ws("somebody-else").use { other ->
                 other.next()
+                phone.uncounted = true
                 val id = send(flow(images = "SaveImageWebsocket"), "me")
                 val seen = ArrayList<String>()
                 var picture: ByteArray? = null

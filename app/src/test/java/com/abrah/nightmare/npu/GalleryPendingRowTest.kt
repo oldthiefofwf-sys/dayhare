@@ -65,7 +65,7 @@ class GalleryPendingRowTest {
     @Test
     fun anMp3WhoseCopyFailsLeavesNoPendingRow() {
         media(full)
-        val failed = runCatching { MusicAudio.publishMp3(app, source("song.mp3"), "song.mp3") {} }
+        val failed = runCatching { MusicAudio.publish(app, source("song.mp3"), "song.mp3") {} }
         assertTrue(failed.isFailure)
         assertEquals(listOf(row), deleted)
         assertTrue(updated.isEmpty())

@@ -91,7 +91,8 @@ the picture is made by the app's own engine.
 the prompt nodes, `KSampler` and the custom samplers, image to image, inpainting and outpainting, reference pictures, ControlNet on the
 SD 1.5 Swap and SDXL Swap models and, by depth or pose, on Anima, upscaling, background removal, and the nodes that crop, scale and join pictures and masks. Video with Wan 2.2 (5B, 14B image to video, Fun Control) and
 MiniMax H3 (`Wan22ImageToVideoLatent`, `WanImageToVideo`, `Wan22FunControlToVideo`, `MiniMaxH3ImageToVideo`, … into `CreateVideo` and
-`SaveVideo`), and songs with ACE-Step 1.5. `GET /object_info` is the list.
+`SaveVideo`), and songs with ACE-Step 1.5 and ACE-Music V1 Flash, saved as the FLAC, MP3 or Opus the save node names.
+`GET /object_info` is the list.
 
 **What does not.** Custom nodes; a render stopped half way and finished by another sampler (but for the two of Wan 2.2 14B); other
 video and audio models; a sound of your own under a clip; anything that changes

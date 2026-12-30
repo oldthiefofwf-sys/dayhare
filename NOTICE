@@ -101,6 +101,11 @@ Changes made since 2026-12-26:
       holds none of ComfyUI's code. The engine is the original's, unchanged;
       two options it already had (a score first, the Euler sampler) are now
       passed to it when a node asks for them.
+    - A song by ACE-Music V1 Flash is taken from its engine as floating-point
+      sound and brought down to fit a file, where it was cut at the ceiling
+      (2026-12-31). Its progress is one count over the whole song. ComfyUI's
+      Save Audio nodes write FLAC, MP3 or Opus as they are told, with
+      Android's encoders and the MP3 encoder the original has.
 
 
 ATTRIBUTION

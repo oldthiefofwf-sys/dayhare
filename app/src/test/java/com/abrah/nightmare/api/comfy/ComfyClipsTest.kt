@@ -151,7 +151,7 @@ class ComfyClipsTest {
         assertEquals(listOf("synth pop", "[verse]\nhello", "en"), listOf(j.style, j.lyrics, j.language))
         assertEquals(listOf(30, 96, 8, 7), listOf(j.seconds, j.bpm, j.steps, j.seed))
         assertTrue(j.key.isNotBlank() && j.planner)
-        assertTrue(shown.getValue("s").getJSONArray("audio").getJSONObject(0).getString("filename").endsWith(".m4a"))
+        assertTrue(shown.getValue("s").getJSONArray("audio").getJSONObject(0).getString("filename").endsWith(".mp3"))
         run(song(arrayOf("r" to n("LoraLoaderModelOnly", "model" to at("u"), "lora_name" to "song.safetensors", "strength_model" to 0.5)), "r"))
         assertEquals(listOf(LoraUse("song.safetensors", 0.5)), phone.sung.last().loras)
     }
@@ -172,15 +172,54 @@ class ComfyClipsTest {
         val j = phone.sung.single()
         assertEquals(listOf(MusicNode.FLASH, "anime rock, 172 BPM", "[Verse]\nhello", "ab3"), listOf(j.song.id, j.style, j.lyrics, j.sampler))
         assertEquals("one seed said in both places is that seed", listOf(60, 15, 42), listOf(j.seconds, j.steps, j.seed))
-        assertTrue(j.mp3 && !j.score && j.loras.isEmpty())
+        assertTrue(!j.score && j.loras.isEmpty())
         assertEquals("the file's name is all there is to say: $notes", 1, notes.size)
-        assertTrue(shown.getValue("s").getJSONArray("audio").getJSONObject(0).getString("filename").endsWith(".m4a"))
+        assertTrue(shown.getValue("s").getJSONArray("audio").getJSONObject(0).getString("filename").endsWith(".mp3"))
         run(flash(k = arrayOf("sampler_name" to "euler")))
         assertEquals("euler", phone.sung.last().sampler)
         // The sampler it had first.
         run(flow("u" to n("CheckpointLoaderSimple", "ckpt_name" to "ace_music_v1_flash"), "p" to n(ComfyClips.FLASH_PROMPT, "clip" to at("u", 1), "caption" to "jazz", "lyrics" to "", "duration" to 45, "seed" to 3),
             "k" to n("SampleAceMusicFlash", "model" to at("u"), "conditioning" to at("p"), "seed" to 3, "sampler" to "euler", "steps" to 10), "e" to n("VAEDecodeAudio", "samples" to at("k"), "vae" to at("u", 2)), "s" to n("PreviewAudio", "audio" to at("e"))))
         assertEquals(listOf(45, 10, 3, "euler", ""), phone.sung.last().let { listOf(it.seconds, it.steps, it.seed, it.sampler, it.lyrics) })
+    }
+
+    /** ⭐⭐ What is asked for is what comes: every kind was an M4A until 1.6.492-dayhare.1. */
+    @Test fun aSongIsSavedAsTheKindThatWasChosen() {
+        fun saved(cls: String, vararg more: Pair<String, Any>): String {
+            run(flash(more = arrayOf("s" to n(cls, "audio" to at("e"), *more))))
+            val o = shown.getValue("s").getJSONArray("audio").getJSONObject(0)
+            return o.getString("type") + " " + o.getString("filename").substringAfterLast('.')
+        }
+        val name = "filename_prefix" to "audio/x"
+        assertEquals("output flac", saved("SaveAudioAdvanced", name, "format" to "flac"))
+        assertEquals("output mp3", saved("SaveAudioAdvanced", name, "format" to "mp3", "format.quality" to "320k"))
+        assertEquals("output opus", saved("SaveAudioAdvanced", name, "format" to "opus", "format.quality" to "96k"))
+        assertEquals("output flac", saved("SaveAudio", name))
+        assertEquals("output mp3", saved("SaveAudioMP3", name, "quality" to "V0"))
+        assertEquals("output opus", saved("SaveAudioOpus", name, "quality" to "64k"))
+        assertEquals("temp flac", saved("PreviewAudio"))
+        assertEquals(listOf(0, 320, 96, 0, 256, 64, 0), phone.sounds.takeLast(7).map { it.kbps })
+        assertEquals("over the API an MP3 alone goes to the Music folder, as it always did", listOf("mp3", "mp3"), phone.music)
+        // One song, two files of it.
+        val before = phone.sung.size
+        run(flash(more = arrayOf("s" to n("SaveAudio", "audio" to at("e"), name), "s2" to n("SaveAudioMP3", "audio" to at("e"), name, "quality" to "128k"))))
+        assertEquals(before + 1, phone.sung.size)
+        assertEquals(listOf("flac", "mp3"), phone.sounds.takeLast(2).map { it.ext })
+    }
+
+    /** ⭐ What is shown is what the phone makes; what ComfyUI takes is still taken. */
+    @Test fun aSongsLengthIsShownAsThePhoneHasIt() {
+        fun info(cls: String) = ComfyInfo(phone).of(ComfyNodes.ALL.getValue(cls))
+        for ((node, input) in listOf(ComfyClips.FLASH_PROMPT to "duration", ComfyClips.FLASH_SCORE to "duration", ComfyClips.FLASH_LATENT to "seconds", ComfyClips.SONG_LATENT to "seconds")) {
+            val o = info(node).getJSONObject("input").getJSONObject("required").getJSONArray(input).getJSONObject(1)
+            assertEquals(node, listOf(5.0, 180.0), listOf(o.getDouble("min"), o.getDouble("max")))
+        }
+        val notes = run(flash(arrayOf("duration" to 240)))
+        assertTrue("$notes", notes.any { "180 s, not 240" in it })
+        assertEquals("value_bigger_than_max", refused(flash(arrayOf("duration" to 700))).type)
+        val k = info("KSampler")
+        assertTrue(k.getString("description").contains("cfg 1"))
+        for (i in listOf("steps", "cfg", "sampler_name")) assertTrue(i, "song" in k.getJSONObject("input").getJSONObject("required").getJSONArray(i).getJSONObject(1).getString("tooltip"))
     }
 
     /** ⭐ The engine has the score written and sung in one run: the node that writes it in ComfyUI asks for that, and so does the switch. */
@@ -282,7 +321,7 @@ class ComfyClipsTest {
             return ClipJob(s, "a", "b", emptyList(), 832, 480, frames, seconds, 7, p.takeIf { s.id != ModelCatalog.MINIMAX_H3_REF.id && s.id != ModelCatalog.WAN21_NSFW13.id }, p.takeIf { s.id == ModelCatalog.MINIMAX_H3_REF.id }, film.takeIf { fun_ })
         }
         for (s in ModelCatalog.video) check(ComfyClips.graph(job(s)) { id, _ -> "/$id.png" }, s.id)
-        check(ComfyClips.graph(SongJob(phone.songs.first(), listOf(LoraUse("a", 1.0)), "pop", "la", 30, 96, "E minor", "en", true, 8, 7, true)), "song")
-        check(ComfyClips.graph(SongJob(FakePhone.FLASH, emptyList(), "pop", "la", 30, 0, "", "", true, 15, 7, true, score = true, sampler = "euler")), "Flash's song")
+        check(ComfyClips.graph(SongJob(phone.songs.first(), listOf(LoraUse("a", 1.0)), "pop", "la", 30, 96, "E minor", "en", true, 8, 7)), "song")
+        check(ComfyClips.graph(SongJob(FakePhone.FLASH, emptyList(), "pop", "la", 30, 0, "", "", true, 15, 7, score = true, sampler = "euler")), "Flash's song")
     }
 }

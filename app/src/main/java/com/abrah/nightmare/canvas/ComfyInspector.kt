@@ -44,21 +44,21 @@ import kotlinx.coroutines.withContext
 object ComfyLists {
     private val found = mutableStateMapOf<String, List<String>>()
 
-    private fun key(type: String, setting: String) = "$type|$setting"
+    private fun key(type: ComfyCanvasNode, s: ComfyCanvasNode.Slot) = "${type.name}|${s.key}|${s.under?.second.orEmpty()}"
 
-    fun of(type: ComfyCanvasNode, setting: String): List<String>? = found[key(type.name, setting)]
+    fun of(type: ComfyCanvasNode, s: ComfyCanvasNode.Slot): List<String>? = found[key(type, s)]
 
     /** ⚠ Off the main thread. */
     private fun read(context: Context, type: ComfyCanvasNode): Map<String, List<String>> {
         val phone = ComfyCanvas.files(context)
-        return type.slots.filter { it.input.options != null }.associate { it.key to ComfyCanvas.choices(phone, it.input) }
+        return type.slots.filter { it.input.options != null }.associate { key(type, it) to ComfyCanvas.choices(phone, it.input) }
     }
 
     /** Every list of [type], read now. */
     suspend fun look(context: Context, type: ComfyCanvasNode) {
         if (type.slots.none { it.input.options != null }) return
         val now = withContext(Dispatchers.IO) { read(context.applicationContext, type) }
-        for ((setting, all) in now) found[key(type.name, setting)] = all
+        found.putAll(now)
     }
 
     /** ⚠ Pure: the model one edit put in a Load Diffusion Model in place of another, as (before, after). Not for another flow, whose nodes may be called the same. */
@@ -171,12 +171,12 @@ private fun ComfyKnob(node: Node, type: ComfyCanvasNode, s: ComfyCanvasNode.Slot
     val i = s.input
     val tip = i.tip?.let { ComfyWords.note(LocalContext.current, it) }
     val w = type.widgets.first { it.name == s.key }
-    val current = node.params[s.key]?.ifEmpty { null } ?: w.default.orEmpty()
+    val current = type.valueOf(s, node.params)
     val range = if (i.type == "INT" || i.type == "FLOAT") track(i) else null
     when {
         i.type == "BOOLEAN" -> BoolKnobRow(label, tip, current == "true", { onSet(it.toString()) })
         i.type == "COMBO" -> {
-            val found = ComfyLists.of(type, s.key) ?: remember(s.key) { ComfyCanvas.fixed(i) }
+            val found = ComfyLists.of(type, s) ?: remember(s) { ComfyCanvas.fixed(i) }
             val all = found.orEmpty()
             // ⭐ A list always, as in ComfyUI: names as they are written, never chips with a word made of them.
             Chooser(

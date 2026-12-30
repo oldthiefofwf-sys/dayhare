@@ -44,7 +44,7 @@ object ComfyCanvas {
     val FILMS: Set<String> = setOf(PREFIX + "LoadVideo")
 
     /** The nodes a clip or a song ends in. */
-    val CLIP_SAVES: Set<String> = setOf("SaveVideo", "SaveAudioAdvanced", "SaveAudioMP3", "SaveAudio").mapTo(LinkedHashSet()) { PREFIX + it }
+    val CLIP_SAVES: Set<String> = setOf("SaveVideo", "SaveAudioAdvanced", "SaveAudioMP3", "SaveAudioOpus", "SaveAudio").mapTo(LinkedHashSet()) { PREFIX + it }
 
     /** What a Run keeps in Results by itself. */
     val SAVES: Set<String> = setOf("SaveImage", "SaveImageAdvanced").mapTo(LinkedHashSet()) { PREFIX + it } + CLIP_SAVES
@@ -316,7 +316,7 @@ object ComfyCanvas {
         // ⚠ The models first: a text encoder's and a VAE's start hangs on them.
         for (models in listOf(true, false)) for ((id, type, said) in all) {
             for (key in said.keys().asSequence().toList()) {
-                val i = type?.input(key)?.takeIf { it.type == "COMBO" && said.opt(key) == "" && (it.name in MODEL_LISTS) == models } ?: continue
+                val i = type?.input(key) { k -> said.opt(k) as? String }?.takeIf { it.type == "COMBO" && said.opt(key) == "" && (it.name in MODEL_LISTS) == models } ?: continue
                 val start = first(phone, i, if (models) model else served(prompt, id) ?: model)
                 if (start == null) said.remove(key) else said.put(key, start)
                 if (models && model == null) model = start
@@ -580,10 +580,22 @@ class ComfyCanvasNode(val def: NodeDef) : NodeType {
         }
     }
 
-    fun input(key: String): In? = slots.firstOrNull { it.key == key }?.input
+    /** The input called [key]. ⚠ One name can have another list with another choice (the quality of an mp3 and of an opus): [said] tells what is chosen. */
+    fun input(key: String, said: (String) -> String? = { null }): In? =
+        slots.filter { it.key == key }.let { all -> if (all.size < 2) all.firstOrNull() else all.firstOrNull { chosen(it, said) } ?: all.first() }?.input
 
-    private fun chosen(s: Slot, params: Map<String, String>): Boolean =
-        s.under == null || (params[s.under.first]?.ifBlank { null } ?: input(s.under.first)?.default?.toString()) == s.under.second
+    private fun chosen(s: Slot, said: (String) -> String?): Boolean =
+        s.under == null || (said(s.under.first)?.ifBlank { null } ?: input(s.under.first)?.default?.toString()) == s.under.second
+
+    private fun chosen(s: Slot, params: Map<String, String>): Boolean = chosen(s, params::get)
+
+    /** ⭐ What [s] stands on. A value that is left of another choice's list (`V0` of an mp3, now it is an opus) starts afresh, as in ComfyUI. */
+    fun valueOf(s: Slot, params: Map<String, String>): String {
+        val now = params[s.key]?.ifEmpty { null } ?: return startsOn(s.input)
+        val left = s.under != null && ComfyCanvas.fixed(s.input)?.contains(now) == false &&
+            slots.any { it !== s && it.key == s.key && ComfyCanvas.fixed(it.input)?.contains(now) == true }
+        return if (left) startsOn(s.input) else now
+    }
 
     /** ⭐ The settings [node] has with its choices as they are, in ComfyUI's order: what the panel lists. */
     fun settings(node: Node): List<Slot> = slots.filter { it.input.literal && chosen(it, node.params) && (!it.input.idle || told(node, it)) }.distinctBy { it.key }
@@ -654,7 +666,7 @@ class ComfyCanvasNode(val def: NodeDef) : NodeType {
     override fun rows(node: Node): List<Pair<String, String>> = settings(node)
         .filter { !it.input.multiline && !isPort(node, it.key) }
         .flatMap { s ->
-            val row = s.key to (node.params[s.key]?.ifBlank { null } ?: startsOn(s.input)).ifBlank { "-" }.substringAfterLast('/')
+            val row = s.key to valueOf(s, node.params).ifBlank { startsOn(s.input) }.ifBlank { "-" }.substringAfterLast('/')
             if (s.key == seedInput) listOf(row, ComfyCanvas.CONTROL to (node.params[ComfyCanvas.CONTROL] ?: "randomize")) else listOf(row)
         }
 
@@ -675,7 +687,7 @@ class ComfyCanvasNode(val def: NodeDef) : NodeType {
             val wire = if (s.key in node.inputs) link(s.key) else null
             if (wire != null) { said.put(s.key, wire); continue }
             if (!s.input.literal) continue
-            val v = params[s.key].orEmpty()
+            val v = if (params[s.key].isNullOrEmpty()) "" else valueOf(s, params)
             if (v.isNotEmpty() || s.input.type == "STRING" || s.input.type == "COMBO") said.put(s.key, v)
         }
         return JSONObject().put("class_type", def.cls).put("inputs", said).put("_meta", JSONObject().put("title", node.id))

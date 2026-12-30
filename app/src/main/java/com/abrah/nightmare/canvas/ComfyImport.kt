@@ -70,7 +70,7 @@ internal object ComfyImport {
             val t = ComfyCanvas.of(n.type) ?: return@flatMap emptyList()
             t.settings(n).filter { it.input.type == "COMBO" && it.key !in n.inputs && ComfyCanvas.fixed(it.input) == null }.mapNotNull { s ->
                 val v = n.params[s.key]?.ifBlank { null } ?: return@mapNotNull null
-                try { ComfyApiForm.setting(t, n.id, s.key, v, phone); null } catch (_: ApiError) { At(n.id, n.type, s.key, v) }
+                try { ComfyApiForm.setting(t, n.id, s.key, v, phone, n.params::get); null } catch (_: ApiError) { At(n.id, n.type, s.key, v) }
             }
         }
     }
@@ -122,7 +122,7 @@ internal object ComfyImport {
                 }
                 if (!slot.input.literal || v is JSONArray) return
                 try {
-                    params[key] = ComfyApiForm.setting(t, name, key, v, phone)
+                    params[key] = ComfyApiForm.setting(t, name, key, v, phone) { said.opt(it)?.toString() }
                 } catch (_: ApiError) {
                     val s = v.toString()
                     if (slot.input.type != "COMBO") { settings += At(name, t.name, key, s); return }

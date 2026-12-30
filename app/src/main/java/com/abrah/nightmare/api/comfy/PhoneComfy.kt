@@ -33,14 +33,18 @@ import com.abrah.nightmare.UpscaleNode
 import com.abrah.nightmare.UpscalerCatalog
 import com.abrah.nightmare.Value
 import com.abrah.nightmare.Widget
+import com.abrah.nightmare.music.MusicAudio
 import com.abrah.nightmare.music.MusicImports
 import com.abrah.nightmare.music.MusicModel
 import com.abrah.nightmare.music.MusicNode
+import com.abrah.nightmare.music.SongFile
+import com.abrah.nightmare.music.SoundKind
 import com.abrah.nightmare.api.ApiCore
 import com.abrah.nightmare.api.ApiError
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.util.concurrent.CancellationException
 import java.util.zip.CRC32
 
 /** ⭐ The half of [ComfyPhone] that needs no engine: what is installed, and reading and writing pictures. */
@@ -202,11 +206,25 @@ abstract class PhoneFiles(protected val ctx: Context, private val images: ImageS
         }
     }
 
-    override fun sound(file: File): File {
-        val out = File(File(ctx.cacheDir, "comfy-sound").apply { mkdirs() }, file.nameWithoutExtension + ".m4a")
-        com.abrah.nightmare.npu.AudioMux.soundOnly(file, out)
+    override fun sound(clip: File, kind: SoundKind, on: RenderEvents): File {
+        val out = File(File(ctx.cacheDir, "comfy-sound").apply { mkdirs() }, clip.nameWithoutExtension + kind.tag + "." + kind.ext)
+        on.phase("writing the song")
+        // ⚠ A song made before is not made again, and its clip outlives the sound it was made of.
+        if (clip.name.startsWith(SONG) && SongFile.kept(ctx, clip) == null) on.warn("this song was made earlier and only its AAC copy is left: the ${kind.ext.uppercase()} is made of that. Another seed makes a new song")
+        try {
+            SongFile.write(ctx, clip, out, kind) { on.stopped }
+        } catch (e: CancellationException) {
+            throw ComfyStopped()
+        }
         out.parentFile?.listFiles()?.sortedByDescending { it.lastModified() }?.drop(KEEP_SOUNDS)?.forEach { it.delete() }
         return out
+    }
+
+    override fun toMusic(clip: File, sound: File, kind: SoundKind, on: RenderEvents) {
+        val name = (if (clip.name.startsWith(SONG)) "song_" + clip.nameWithoutExtension.removePrefix(SONG).take(12) else clip.nameWithoutExtension) + kind.tag + "." + kind.ext
+        // ⭐ The same song saved again is the file that is there.
+        if (MusicAudio.published(ctx, name)) return on.say("Music/Nightmare has $name already")
+        runCatching { MusicAudio.publish(ctx, sound, name, on::say) }.onFailure { on.warn("the song could not be saved in Music/Nightmare: ${it.message}") }
     }
 
     override fun render(job: RenderJob, on: RenderEvents): Pix = own(on) { file -> PhoneComfy.graph(job, file) }
@@ -225,6 +243,8 @@ abstract class PhoneFiles(protected val ctx: Context, private val images: ImageS
         /** How long one look at what is installed serves the questions that follow it. */
         const val LIST_MS = 2_000L
         const val KEEP_SOUNDS = 4
+        /** How a song's clip is called ([com.abrah.nightmare.music.MusicNode]). */
+        const val SONG = "music_"
         const val SONG_XL = "acestep15_xl_turbo"
         const val EDGE_MAX = 8192
         const val PIXELS_MAX = 20_000_000L

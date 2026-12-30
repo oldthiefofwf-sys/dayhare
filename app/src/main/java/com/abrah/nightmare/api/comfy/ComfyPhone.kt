@@ -62,8 +62,10 @@ interface ComfyPhone {
     fun song(job: SongJob, on: RenderEvents): ClipFile = throw UnsupportedOperationException("no music model")
     /** ⭐ What the video [file] holds, or null when this phone cannot read it. */
     fun film(file: File): ClipFile? = null
-    /** The sound of the clip [file] alone, as an M4A. */
-    fun sound(file: File): File = file
+    /** ⭐ The sound of the clip or song [clip] alone, as a file of [kind]. */
+    fun sound(clip: File, kind: com.abrah.nightmare.music.SoundKind, on: RenderEvents): File = throw UnsupportedOperationException("no sound files")
+    /** ⭐ Keeps [sound], which [sound] made of [clip], in the phone's Music folder. */
+    fun toMusic(clip: File, sound: File, kind: com.abrah.nightmare.music.SoundKind, on: RenderEvents) {}
     /** Stops [render] or [upscale], from another thread. */
     fun stop()
     /** Lets go of the loaded model. */

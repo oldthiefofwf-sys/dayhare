@@ -1,6 +1,6 @@
 # 支持的 ComfyUI 节点
 
-一共 158 个，都是 ComfyUI 自带的常用节点，名字和输入跟 ComfyUI 一样（对照的是 ComfyUI 0.50.0）。手机上 `GET /comfy/object_info` 返回的就是这份清单，另外还带着手机上装了的模型和 LoRA。
+一共 159 个，都是 ComfyUI 自带的常用节点，名字和输入跟 ComfyUI 一样（对照的是 ComfyUI 0.50.0）。手机上 `GET /comfy/object_info` 返回的就是这份清单，另外还带着手机上装了的模型和 LoRA。
 
 不在清单里的节点会在开始画之前被拒绝，并说明是哪个节点、换成什么。
 
@@ -106,7 +106,9 @@
 | `AceMusicFlashGenerateABC` | 让 ACE-Music V1 Flash 先写谱再唱。只能接到上面那个节点，乐谱的文字看不到，自己写的 ABC 谱也接不进去 |
 | `SampleAceMusicFlash` | ACE-Music V1 Flash 的旧采样器，新流程用 `KSampler` |
 | `VAEDecodeAudio`、`VAEDecodeAudioTiled` | 歌，或者 MiniMax H3 视频自带的声音 |
-| `SaveAudioAdvanced`、`SaveAudio`、`SaveAudioMP3`、`PreviewAudio` | 输出，都存成 M4A（AAC） |
+| `SaveAudioAdvanced`、`SaveAudio`、`SaveAudioMP3`、`SaveAudioOpus`、`PreviewAudio` | 输出，选 flac、mp3、opus 就存成那一种，音质也照选的来（mp3 的 `V0` 在这里是固定 256 kbps）。`PreviewAudio` 和 ComfyUI 一样存成临时的 flac |
+
+歌是从引擎出来的原始声音直接转成这些格式的。同一首歌过后再存一次，原始声音可能已经清掉（只留最新 3 首），那就从应用里的 AAC 转，任务的 `warnings` 里会说明。
 
 ## 遮罩
 

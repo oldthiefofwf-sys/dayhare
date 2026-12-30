@@ -454,6 +454,8 @@ object MusicNode : NodeType {
         lmSeq: Int = 0,
         /** ⭐ Flash's whole command line after the executable ([MusicAudio.flashArgs]); null for the other engines. */
         flashArgs: List<String>? = null,
+        /** ⭐ The one count of a run that goes through its stages more than once ([FlashProgress]); null tells each stage's own. */
+        count: FlashProgress? = null,
         /** ⭐ On the NPU's INT8 unit alone ([Route.INT8]); a self-test against it ends the run with [UnitWrong]. */
         int8: Boolean = false,
         /** ⭐ YuE2 stops once its notes are written: [expect] is then the request a second launch makes the sound from ([renderYue]). */
@@ -565,21 +567,23 @@ object MusicNode : NodeType {
                     // ⭐ Every engine line goes to the full log, none of them to the live one ([MusicLog]).
                     RunFacts.engineLine(line)
                     onLine(line)
+                    count?.on(line)
                     if (finishedLine(exeName, line)) finished.set(true)
                     if (device != "CPU") wrongUnit(line, int8)?.let { unitWrong.compareAndSet(null, it) }
                     val stage = MusicAudio.stageOf(line)
                     if (stage != null) clock.on(stage)
                     MusicLog.planLine(line)?.let { if (planLines.add(it)) say(it) }
+                    // ⭐ With a [count] the whole song is one bar, whatever the engine is counting.
+                    fun tell(phase: String, step: Int = 0, total: Int = 0) =
+                        onProgress(count?.takeIf { it.done > 0 }?.let { Ops.Progress(it.done, it.total, 0L, phase = phase) } ?: Ops.Progress(if (count == null) step else 0, if (count == null) total else 0, 0L, phase = phase))
                     when (val s = stage) {
-                        is MusicAudio.Stage.Planning -> onProgress(
-                            Ops.Progress(0, 0, 0L, phase = if (s.phase == 1) "planning the song" else "writing the melody"),
-                        )
-                        MusicAudio.Stage.Encoding -> onProgress(Ops.Progress(0, 0, 0L, phase = "reading the description"))
-                        MusicAudio.Stage.Scoring -> onProgress(Ops.Progress(0, 0, 0L, phase = "writing the score"))
-                        is MusicAudio.Stage.Composing -> onProgress(Ops.Progress(s.step, s.total, 0L, phase = "composing"))
-                        is MusicAudio.Stage.Melody -> onProgress(Ops.Progress(s.token, s.total, 0L, phase = "writing the melody"))
-                        is MusicAudio.Stage.Decoding -> onProgress(Ops.Progress(0, 0, 0L, phase = "rendering the sound"))
-                        MusicAudio.Stage.Writing -> onProgress(Ops.Progress(0, 0, 0L, phase = "writing the song"))
+                        is MusicAudio.Stage.Planning -> tell(if (s.phase == 1) "planning the song" else "writing the melody")
+                        MusicAudio.Stage.Encoding -> tell("reading the description")
+                        MusicAudio.Stage.Scoring -> tell("writing the score")
+                        is MusicAudio.Stage.Composing -> tell("composing", s.step, s.total)
+                        is MusicAudio.Stage.Melody -> tell("writing the melody", s.token, s.total)
+                        is MusicAudio.Stage.Decoding -> tell("rendering the sound")
+                        MusicAudio.Stage.Writing -> tell("writing the song")
                         null -> Unit
                     }
                 }
@@ -931,9 +935,10 @@ object MusicNode : NodeType {
         val t0 = System.currentTimeMillis()
         // ⭐ Set once the LM's work is over and the DiT is in: a failure after that is not the LM's.
         val pastLm = java.util.concurrent.atomic.AtomicBoolean(false)
+        val count = FlashProgress(r.seconds, r.steps)
         suspend fun run(lmOnCpu: Boolean) = runEngine(
             context, MusicEngine.FLASH, model, "HTP0", dir, wav, say, onProgress,
-            flashArgs = MusicAudio.flashArgs(r, model.absolutePath, wav.absolutePath, threads, lmOnCpu),
+            flashArgs = MusicAudio.flashArgs(r, model.absolutePath, wav.absolutePath, threads, lmOnCpu), count = count,
             onLine = { if (it.startsWith("[ace_music.memory] dit loaded")) pastLm.set(true) },
         )
         try {
@@ -951,7 +956,14 @@ object MusicNode : NodeType {
             wav.delete()
             throw e
         }
-        clipOf(context, r, key, dir, out, wav, t0, images, say, onProgress)
+        // ⭐ The engine is through: the bar stays full while the files are written.
+        val ending: (Ops.Progress) -> Unit = { onProgress(it.copy(step = count.total, total = count.total)) }
+        ending(Ops.Progress(0, 0, 0L, phase = "writing the song"))
+        val sound = File(dir, "flash_$key.pcm.wav")
+        val gain = SongFile.level(wav, sound)
+        if (gain != null) wav.delete()
+        if (gain != null && gain < 0.99) say("  louder than a sound file holds: brought down by ${"%.1f".format(java.util.Locale.ROOT, -20 * kotlin.math.log10(gain))} dB")
+        clipOf(context, r, key, dir, out, if (gain != null) sound else wav, t0, images, say, ending)
     }
 
     /**
@@ -1203,12 +1215,13 @@ object MusicNode : NodeType {
             if (encode) onProgress(Ops.Progress(0, 0, 0L, phase = "writing the song"))
             return runCatching {
                 if (encode) mp3.writeBytes(Mp3Encoder.encode(pcm) ?: error("${pcm.rate} Hz, ${pcm.channels} ch"))
-                MusicAudio.publishMp3(context, mp3, "song_${key.take(12)}.mp3", say)
+                MusicAudio.publish(context, mp3, "song_${key.take(12)}.mp3", say)
             }.onFailure { say("  the MP3 could not be saved: ${it.message}") }
                 .also { mp3.delete() }.isSuccess
         }
         val inMusic = r.mp3 && toMusic()
-        wav.delete()
+        // ⭐ The clip holds the song as AAC: as it was made it stays a while, for the files a Save Audio node writes ([SongFile.write]).
+        if (fromEngine) wav.delete() else SongFile.keep(context, out, wav)
         ensureActive()
         onProgress(Ops.Progress(0, 0, 0L, phase = "making the clip"))
         val peaks = MusicAudio.peaks(pcm, BARS)

@@ -1247,6 +1247,12 @@
 <string name="phase_reconnecting">再接続中</string>
 <string name="phase_composing">作曲中</string>
 <string name="phase_writing_melody">メロディを作成中</string>
+<string name="phase_rendering_sound">音を生成中</string>
+<string name="phase_writing_song">曲を書き出し中</string>
+<string name="phase_making_clip">クリップを作成中</string>
+<string name="phase_planning_song">曲を構想中</string>
+<string name="phase_reading_description">説明を読み取り中</string>
+<string name="phase_writing_score">楽譜を作成中</string>
 <string name="phase_pose">Pose</string>
 <string name="phase_drawing_person">人物を描画中</string>
 <string name="phase_measuring">測定中</string>

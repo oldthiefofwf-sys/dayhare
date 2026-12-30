@@ -191,7 +191,45 @@ class ComfyFlowsTest {
         run(comfyMusicWorkflow().graph).clip("Save Audio (Advanced)")
         val j = fake.sung.single()
         assertEquals(MusicNode.DEFAULT_SECONDS.toInt(), j.seconds)
-        assertTrue(j.style.isNotBlank() && j.lyrics.isNotBlank() && j.mp3)
+        assertTrue(j.style.isNotBlank() && j.lyrics.isNotBlank())
+        assertEquals("its file goes to the phone's Music folder", listOf("mp3"), fake.music)
+    }
+
+    /** ⭐ The kind the node says, on the canvas too; and a file that cannot be written does not take ten minutes of song with it. */
+    @Test fun aSongsFileIsTheKindTheNodeSays() {
+        fake = FakePhone(ModelCatalog.byId("krea2_turbo")!!.let(::listOf)).apply { songs = listOf(ComfySong(MusicNode.TURBO, "acestep15_turbo", "ACE-Step 1.5", true)) }
+        val g = comfyMusicWorkflow().graph
+        run(g.withParams("Save Audio (Advanced)", mapOf("format" to "opus", "format.quality" to "96k"))).clip("Save Audio (Advanced)")
+        assertEquals("opus" to 96, fake.sounds.single().let { it.ext to it.kbps })
+        assertEquals(listOf("opus"), fake.music)
+        // ⚠ An mp3's V0 is no quality of an opus: what is left of the kind before starts afresh, on the node as well as in the file.
+        for (left in listOf(mapOf("format.quality" to "V0"), mapOf("format.quality" to ""))) {
+            fake.sounds.clear()
+            val now = g.withParams("Save Audio (Advanced)", mapOf("format" to "opus") + left)
+            run(now).clip("Save Audio (Advanced)")
+            assertEquals("opus" to 128, fake.sounds.single().let { it.ext to it.kbps })
+            val n = now.byId.getValue("Save Audio (Advanced)")
+            assertTrue(ComfyCanvas.of(n.type)!!.rows(n).toString(), ("format.quality" to "128k") in ComfyCanvas.of(n.type)!!.rows(n))
+        }
+        val t = ComfyCanvas.of("comfy.SaveAudioAdvanced")!!
+        val why = runCatching { com.abrah.nightmare.canvas.ComfyApiForm.setting(t, "#9", "format.quality", "96k", fake) { if (it == "format") "mp3" else null } }.exceptionOrNull()
+        assertTrue("$why", why?.message.orEmpty().contains("There is \"V0\", \"128k\", \"320k\""))
+        assertEquals("96k", com.abrah.nightmare.canvas.ComfyApiForm.setting(t, "#9", "format.quality", "96k", fake) { if (it == "format") "opus" else null })
+        fake.music.clear()
+        fake.failSound = "no space left"
+        val r = run(g.withParams("Save Audio (Advanced)", mapOf("format" to "flac")))
+        r.clip("Save Audio (Advanced)")
+        assertEquals(emptyList<String>(), fake.music)
+    }
+
+    /** ⭐ On the panel the list under "quality" is the chosen format's, not the one read last. */
+    @Test fun aFormatsQualitiesAreItsOwnOnThePanel() {
+        val t = ComfyCanvas.of("comfy.SaveAudioAdvanced")!!
+        runBlocking { com.abrah.nightmare.canvas.ComfyLists.look(app, t) }
+        fun offered(format: String) = t.settings(com.abrah.nightmare.Node("s", t.name, mapOf("format" to format))).map { it.key to com.abrah.nightmare.canvas.ComfyLists.of(t, it) }.toMap()["format.quality"]
+        assertEquals(listOf("V0", "128k", "320k"), offered("mp3"))
+        assertEquals(listOf("64k", "96k", "128k", "192k", "320k"), offered("opus"))
+        assertNull(offered("flac"))
     }
 
     @Test fun aSongFromFlashsFlow() {
@@ -201,7 +239,7 @@ class ComfyFlowsTest {
         run(w.graph).clip("Save Audio (Advanced)")
         val j = fake.sung.single()
         assertEquals(listOf(MusicNode.FLASH, MusicNode.DEFAULT_SECONDS.toInt(), 15, "ab3"), listOf(j.song.id, j.seconds, j.steps, j.sampler))
-        assertTrue(j.style.isNotBlank() && j.lyrics.isNotBlank() && j.mp3 && !j.score)
+        assertTrue(j.style.isNotBlank() && j.lyrics.isNotBlank() && !j.score)
         // ⚠ On the phone it said abc_repetition_penalty was set: its 1.005 had been written as 1.01.
         assertEquals("nothing was set, so there is nothing to say", emptyList<String>(), notes(w.graph))
         for (type in ComfyCanvas.TYPES) for (s in type.slots) (s.input.default as? Double)?.let { d ->

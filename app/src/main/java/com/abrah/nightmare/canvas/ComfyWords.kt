@@ -109,7 +109,7 @@ object ComfyWords {
         "TextEncodeAceMusicFlash" to "歌曲生成（ACE Music Flash）", "AceMusicFlashGenerateABC" to "生成ABC乐谱（ACE Music Flash）",
         "EmptyAceMusicFlashLatentAudio" to "空Latent音频（ACE Music Flash）", "SampleAceMusicFlash" to "采样器（ACE Music Flash，旧版）", "SeedNode" to "种子",
         "VAEDecodeAudio" to "VAE解码音频", "VAEDecodeAudioTiled" to "VAE解码音频（分块）", "LoadVideo" to "加载视频", "GetVideoComponents" to "获取视频内容",
-        "CreateVideo" to "创建视频", "SaveVideo" to "保存视频", "SaveAudioAdvanced" to "保存音频", "SaveAudioMP3" to "保存音频（MP3，旧版）",
+        "CreateVideo" to "创建视频", "SaveVideo" to "保存视频", "SaveAudioAdvanced" to "保存音频", "SaveAudioMP3" to "保存音频（MP3，旧版）", "SaveAudioOpus" to "保存音频（Opus，旧版）",
         "SaveAudio" to "保存音频（FLAC，旧版）", "PreviewAudio" to "预览音频",
     )
 
@@ -181,8 +181,8 @@ object ComfyWords {
     internal val NOTES: Map<String, String> = mapOf(
         "The same seed gives the same result." to
             "种子相同，结果就相同。",
-        "1.0 on the distilled models (Z-Image Turbo, FLUX.2 Klein, Krea 2 Turbo…), about 7 on SD 1.5 and 5 on SDXL." to
-            "蒸馏模型（Z-Image Turbo、FLUX.2 Klein、Krea 2 Turbo 等）用 1.0，SD 1.5 大约 7，SDXL 大约 5。",
+        "1.0 on the distilled models (Z-Image Turbo, FLUX.2 Klein, Krea 2 Turbo…) and for a song, about 7 on SD 1.5 and 5 on SDXL." to
+            "蒸馏模型（Z-Image Turbo、FLUX.2 Klein、Krea 2 Turbo 等）和做歌时用 1.0，SD 1.5 大约 7，SDXL 大约 5。",
         "1.0 makes a new picture. 0.4 to 0.8 keeps that much less of the one it starts from." to
             "1.0 是全新的图。0.4 到 0.8 会保留原图，数值越大保留得越少。",
         "Text encoders on the phone: a model's own (\"model id/file\") or a loose .gguf in the models folder's _text_encoders." to
@@ -241,8 +241,8 @@ object ComfyWords {
             "把视频模型生成的帧合成视频，帧率跟着模型；可以带它自己的声音，或控制视频的声音。",
         "MP4, H.264." to
             "保存为 MP4（H.264）。",
-        "Saved as M4A (AAC). In the app the song is kept in Results, and as an MP3 in the phone's Music folder when mp3 is chosen." to
-            "保存为 M4A（AAC）。在应用里，歌会存进“结果”；格式选 mp3 时，还会在手机的 Music 文件夹里存一份 MP3。",
+        "In the app the song's clip goes to Results and this file to the phone's Music folder. V0 is an even 256 kbit/s here." to
+            "在应用里，歌会存进“结果”，按所选格式保存的文件放在手机的 Music 文件夹。这里的 V0 是固定 256 kbps。",
         "For FLUX.1: its T5 and its CLIP-L, in either order. For ACE-Step: its text encoder and its planner." to
             "FLUX.1 用：T5 和 CLIP-L，顺序不限。ACE-Step 用：文本编码器和规划模型。",
         "VAEs on the phone: a model's own (\"model id/file\") or a loose .safetensors in the models folder's _vae." to
@@ -289,8 +289,12 @@ object ComfyWords {
             "柔和的遮罩只在边缘做过渡，不能控制每个地方改多少。",
         "The phone's CLIP is compiled with the layer it reads: no effect." to
             "手机上的 CLIP 用哪一层是编译时定好的，改了没有作用。",
-        "One render of the phone's own engine. The next KSampler starts from this one's picture. At most ${ComfySample.STEPS_MAX} steps and ${ComfySample.BATCH_MAX} pictures a batch." to
-            "用手机自己的引擎画一次。后面再接一个 K采样器，会从这次画好的图开始。最多 ${ComfySample.STEPS_MAX} 步，一批最多 ${ComfySample.BATCH_MAX} 张。",
+        "One render of the phone's own engine. The next KSampler starts from this one's picture. At most ${ComfySample.STEPS_MAX} steps and ${ComfySample.BATCH_MAX} pictures a batch. A song: 8 steps with ACE-Step 1.5, 15 with ACE-Music V1 Flash and the sampler ab3, both at cfg 1." to
+            "用手机自己的引擎画一次。后面再接一个 K采样器，会从这次画好的图开始。最多 ${ComfySample.STEPS_MAX} 步，一批最多 ${ComfySample.BATCH_MAX} 张。做歌时：ACE-Step 1.5 用 8 步，ACE-Music V1 Flash 用 15 步、采样器 ab3，CFG 都是 1。",
+        "4 on FLUX.2 Klein, 8 on the Turbo models, 20 to 30 on the others. For a song 8 with ACE-Step 1.5, 15 with ACE-Music V1 Flash." to
+            "FLUX.2 Klein 用 4 步，Turbo 模型 8 步，其他 20 到 30 步。做歌时 ACE-Step 1.5 用 8 步，ACE-Music V1 Flash 用 15 步。",
+        "For a song by ACE-Music V1 Flash ab3, or euler." to
+            "用 ACE-Music V1 Flash 做歌时选 ab3，或 euler。",
         "A whole render, or its last steps on a picture (start_at_step above 0). A render split over two samplers with leftover noise is refused." to
             "完整画一次，或者只在一张图上跑最后几步（“开始步数”大于 0）。不能把一次采样拆给两个采样器、中间留着噪声。",
         "The model's own schedule." to

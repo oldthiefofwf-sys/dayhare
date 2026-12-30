@@ -1257,6 +1257,12 @@
     <string name="phase_reconnecting">повторное подключение</string>
     <string name="phase_composing">сочинение</string>
     <string name="phase_writing_melody">написание мелодии</string>
+    <string name="phase_rendering_sound">создание звука</string>
+    <string name="phase_writing_song">запись песни</string>
+    <string name="phase_making_clip">создание клипа</string>
+    <string name="phase_planning_song">обдумывание песни</string>
+    <string name="phase_reading_description">чтение описания</string>
+    <string name="phase_writing_score">написание нот</string>
     <string name="phase_pose">поза</string>
     <string name="phase_drawing_person">рисую персонажа</string>
     <string name="phase_measuring">измеряю</string>

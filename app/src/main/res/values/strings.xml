@@ -1264,6 +1264,12 @@
     <string name="phase_reconnecting">reconnecting</string>
     <string name="phase_composing">composing</string>
     <string name="phase_writing_melody">writing the melody</string>
+    <string name="phase_rendering_sound">rendering the sound</string>
+    <string name="phase_writing_song">writing the song</string>
+    <string name="phase_making_clip">making the clip</string>
+    <string name="phase_planning_song">planning the song</string>
+    <string name="phase_reading_description">reading the description</string>
+    <string name="phase_writing_score">writing the score</string>
     <string name="phase_pose">pose</string>
     <string name="phase_drawing_person">drawing the person</string>
     <string name="phase_measuring">measuring</string>

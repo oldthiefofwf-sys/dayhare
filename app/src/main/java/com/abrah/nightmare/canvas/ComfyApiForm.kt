@@ -79,7 +79,7 @@ internal object ComfyApiForm {
                     wire != null -> source(given, id, key, slot.input.type, wire, bad)?.let { (from, port) -> wires[key] = Source(names.getValue(from), port) }
                     !slot.input.literal -> bad += "#$id ${t.def.cls}: \"$key\" takes a wire, [\"node id\", output number], of type ${slot.input.type}"
                     else -> try {
-                        params[key] = setting(t, "#$id ${t.def.cls}", key, v, phone)
+                        params[key] = setting(t, "#$id ${t.def.cls}", key, v, phone) { said.opt(it)?.toString() }
                     } catch (e: ApiError) {
                         bad += e.message.orEmpty()
                     }
@@ -132,9 +132,9 @@ internal object ComfyApiForm {
 
     private fun told(t: ComfyCanvasNode) = t.outputs.withIndex().joinToString { (k, p) -> "$k = ${p.name}" }.ifEmpty { "none" }
 
-    /** [v] for the setting [key], as the canvas keeps it. ⚠ A name of a list is written as the list has it, or refused with what there is. */
-    fun setting(t: ComfyCanvasNode, who: String, key: String, v: Any, phone: ComfyPhone?): String {
-        val i = t.input(key)!!
+    /** [v] for the setting [key], as the canvas keeps it; [said] is what the node's other settings are. ⚠ A name of a list is written as the list has it, or refused with what there is. */
+    fun setting(t: ComfyCanvasNode, who: String, key: String, v: Any, phone: ComfyPhone?, said: (String) -> String? = { null }): String {
+        val i = t.input(key, said)!!
         val s = if (v is Double && i.type == "INT" && v == Math.rint(v)) v.toLong().toString() else v.toString()
         if (i.type != "COMBO" || s.isBlank()) return checked(t, who, key, s)
         val all = phone?.let { ComfyCanvas.choices(it, i) } ?: ComfyCanvas.fixed(i) ?: return s

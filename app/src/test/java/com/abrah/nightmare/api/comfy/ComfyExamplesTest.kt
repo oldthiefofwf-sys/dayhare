@@ -62,7 +62,7 @@ class ComfyExamplesTest {
             }
             if (want.has("audio")) {
                 assertEquals(name, want.getInt("audio"), r.phone.sung.single().seconds)
-                assertTrue("$name: $made", made.single().endsWith(".m4a"))
+                assertTrue("$name: $made", made.single().endsWith(".mp3"))
                 continue
             }
             val size = want.getJSONArray("size").let { it.getInt(0) to it.getInt(1) }
@@ -96,7 +96,8 @@ class ComfyExamplesTest {
         val r = run(javaClass.getResource("/comfy-templates/audio_ace_music_flash.json")!!.readText())
         val j = r.phone.sung.single()
         assertEquals(listOf("flash", 60, 15, 42, "ab3"), listOf(j.song.id, j.seconds, j.steps, j.seed, j.sampler))
-        assertTrue("$j", j.score && j.mp3 && j.lyrics.startsWith("[Verse"))
+        assertEquals("what its Save Audio says", listOf("mp3"), r.phone.sounds.map { it.ext })
+        assertTrue("$j", j.score && j.lyrics.startsWith("[Verse"))
         assertEquals("${r.notes.map { it.text }}", 1, r.notes.size)
     }
 

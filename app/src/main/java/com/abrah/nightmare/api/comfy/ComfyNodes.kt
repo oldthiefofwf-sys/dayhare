@@ -34,8 +34,8 @@ object ComfyNodes {
         In(name, "COMBO", required, options = options, resolve = resolve, tip = tip)
 
     internal fun seed(name: String) = In(name, "INT", true, 0L, 0.0, 18446744073709551615.0, tip = "The same seed gives the same result.")
-    private fun steps(default: Long = 20, max: Long = 10000) = int("steps", default, 1, max)
-    private fun cfg(default: Double = 8.0) = float("cfg", default, 0.0, 100.0, 0.1, tip = "1.0 on the distilled models (Z-Image Turbo, FLUX.2 Klein, Krea 2 Turbo…), about 7 on SD 1.5 and 5 on SDXL.")
+    private fun steps(default: Long = 20, max: Long = 10000) = int("steps", default, 1, max, tip = "4 on FLUX.2 Klein, 8 on the Turbo models, 20 to 30 on the others. For a song 8 with ACE-Step 1.5, 15 with ACE-Music V1 Flash.")
+    private fun cfg(default: Double = 8.0) = float("cfg", default, 0.0, 100.0, 0.1, tip = "1.0 on the distilled models (Z-Image Turbo, FLUX.2 Klein, Krea 2 Turbo…) and for a song, about 7 on SD 1.5 and 5 on SDXL.")
     private val denoise = float("denoise", 1.0, 0.0, 1.0, tip = "1.0 makes a new picture. 0.4 to 0.8 keeps that much less of the one it starts from.")
 
     private val samplerName = In(
@@ -44,6 +44,7 @@ object ComfyNodes {
             (if (phone.songModels().any { it.flash }) ComfySamplers.FLASH else emptyList())).distinct().ifEmpty { listOf("euler") } },
         // ⚠ Any sampler some model here has passes this list; whether THIS model has it is the sampler node's to say.
         near = { phone, v -> phone.models().map { it.family }.distinct().map { ComfySamplers.near(v, it) }.distinct().joinToString(" or ") { "\"$it\"" }.ifEmpty { null } },
+        tip = "For a song by ACE-Music V1 Flash ab3, or euler.",
     )
     private val scheduler = In("scheduler", "COMBO", options = { ComfySamplers.SCHEDULERS }, near = { _, v -> if (v == "kl_optimal") "\"karras\" or \"simple\"" else null })
     private fun scaling(name: String = "upscale_method", default: String? = null) = In(
@@ -484,11 +485,14 @@ object ComfyNodes {
     private val sdeKnobs = arrayOf(float("eta", 1.0, 0.0, 100.0), float("s_noise", 1.0, 0.0, 100.0))
     private val sdeCheck: PlanNode.() -> Unit = { if (float("eta") != 1.0 || float("s_noise") != 1.0) note("the engine runs this sampler with eta 1 and s_noise 1", "eta") }
 
+    /** ⭐ The defaults are ComfyUI's, for pictures: what a music model wants instead. */
+    private const val FOR_A_SONG = "A song: 8 steps with ACE-Step 1.5, 15 with ACE-Music V1 Flash and the sampler ab3, both at cfg 1."
+
     private val sampling = listOf(
         NodeDef(
             "KSampler", "KSampler", "model/sampling",
             listOf(anyModel, seed("seed"), steps(), cfg(), samplerName, scheduler, positive, negative, anyLatent, denoise), LATENT,
-            about = "One render of the phone's own engine. The next KSampler starts from this one's picture. At most ${ComfySample.STEPS_MAX} steps and ${ComfySample.BATCH_MAX} pictures a batch.",
+            about = "One render of the phone's own engine. The next KSampler starts from this one's picture. At most ${ComfySample.STEPS_MAX} steps and ${ComfySample.BATCH_MAX} pictures a batch. $FOR_A_SONG",
         ) {
             val out = (any("model") as? SongModelV)?.let { if (it.song.flash) ComfyClips.flash(this, it) else ComfyClips.song(this, it) }
                 ?: ComfySample.sample(this, ComfySample.Ask(model(), cond("positive"), cond("negative"), float("cfg"), str("sampler_name"), str("scheduler"), int("steps"), float("denoise"), long("seed"), latent("latent_image")))

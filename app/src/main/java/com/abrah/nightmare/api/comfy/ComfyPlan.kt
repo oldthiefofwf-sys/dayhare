@@ -25,6 +25,8 @@ class In(
     val required: Boolean = true,
     val default: Any? = null,
     val min: Double? = null, val max: Double? = null, val step: Double? = null,
+    /** ⭐ What ComfyUI takes, where [min] and [max] are this phone's narrower range: a value between the two is brought to it with a note, never refused. */
+    val takes: ClosedFloatingPointRange<Double>? = null,
     val multiline: Boolean = false,
     val tip: String? = null,
     /** The choices of a list, as they are on this phone now. */
@@ -98,7 +100,10 @@ class PlanNode internal constructor(val planner: Planner, val id: String, val de
     private val values = HashMap<String, Any?>()
 
     private fun spec(name: String): In = def.inputs.firstOrNull { it.name == name }
-        ?: def.inputs.firstNotNullOfOrNull { i -> i.dyn?.values?.flatten()?.firstOrNull { "${i.name}.${it.name}" == name } }
+        // ⚠ Those of the choice first: one name can have another list with another choice (the quality of an mp3 and of an opus).
+        ?: def.inputs.firstNotNullOfOrNull { i ->
+            i.dyn?.takeIf { name.startsWith(i.name + ".") }?.let { d -> (d[str(i.name)].orEmpty() + d.values.flatten()).firstOrNull { "${i.name}.${it.name}" == name } }
+        }
         ?: error("${def.cls} has no input $name")
 
     fun has(name: String): Boolean = inputs.has(name) && !inputs.isNull(name)
@@ -367,8 +372,8 @@ class Planner(val phone: ComfyPhone, private val defs: Map<String, NodeDef>, pri
         }
         if (i.type == "INT" || i.type == "FLOAT") {
             val d = (v as Number).toDouble()
-            if (i.min != null && d < i.min) bad("value_smaller_than_min", "Value $v smaller than min of ${show(i.min)}: $name", "at least ${show(i.min)}")
-            if (i.max != null && d > i.max) bad("value_bigger_than_max", "Value $v bigger than max of ${show(i.max)}: $name", "at most ${show(i.max)}")
+            if (i.min != null && d < (i.takes?.start ?: i.min)) bad("value_smaller_than_min", "Value $v smaller than min of ${show(i.min)}: $name", "at least ${show(i.min)}")
+            if (i.max != null && d > (i.takes?.endInclusive ?: i.max)) bad("value_bigger_than_max", "Value $v bigger than max of ${show(i.max)}: $name", "at most ${show(i.max)}")
         }
         val list = i.options?.invoke(phone) ?: return v
         if (v as String in list) return v

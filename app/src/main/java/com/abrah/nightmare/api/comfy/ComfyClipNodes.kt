@@ -11,6 +11,7 @@ import com.abrah.nightmare.api.comfy.ComfyNodes.pick
 import com.abrah.nightmare.api.comfy.ComfyNodes.seed
 import com.abrah.nightmare.api.comfy.ComfyNodes.text
 import com.abrah.nightmare.music.MusicAudio
+import com.abrah.nightmare.music.SoundKind
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -94,7 +95,7 @@ internal object ComfyClipNodes {
             if (all.sumOf { it.n } > 1) fail("ref_images", "${all.sumOf { it.n }} reference pictures: the phone's MiniMax H3 takes one", "one picture, with all that is needed on it (ImageStitch puts two side by side)")
             listOf(CondV(str("prompt"), clip()), VideoLatent(int("width"), int("height"), int("length"), def.cls, reference = all.firstOrNull()))
         },
-        NodeDef(ComfyClips.SONG_LATENT, "Empty Ace Step 1.5 Latent Audio", "model/latent/ace", listOf(float("seconds", 120.0, 1.0, 1000.0, 0.01), batch), LATENT, about = "An empty song of so many seconds: 5 to 180 here.") { one(); listOf(SongLatent(float("seconds"))) },
+        NodeDef(ComfyClips.SONG_LATENT, "Empty Ace Step 1.5 Latent Audio", "model/latent/ace", listOf(length("seconds", 120.0, 1.0..1000.0, 0.01), batch), LATENT, about = "An empty song of so many seconds: 5 to 180 here.") { one(); listOf(SongLatent(float("seconds"))) },
         NodeDef(
             ComfyClips.SONG_PROMPT, ComfyClips.SONG_PROMPT, "model/conditioning/ace",
             listOf(clip, text("tags", multiline = true, tip = "The style: genre, instruments, mood, voice."), text("lyrics", multiline = true, tip = "The words, with [verse] and [chorus] between them. [Instrumental] for none."), seed("seed"), int("bpm", 120, 10, 300),
@@ -146,7 +147,7 @@ internal object ComfyClipNodes {
             val flash = FlashWords(seconds, score != null || bool("use_abc"), listOfNotNull(long("seed"), score?.seed))
             listOf(CondV(said.first, clip(), song = SongWords(said.second, 0, "", "", true, flash)), seconds)
         },
-        NodeDef(ComfyClips.FLASH_LATENT, "Empty ACE Music Flash Latent Audio", "model/latent/ace", listOf(float("seconds", 30.0, 0.04, 600.0, 0.04), batch), LATENT, about = "An empty song of so many seconds: wire the seconds of $FLASH in.") {
+        NodeDef(ComfyClips.FLASH_LATENT, "Empty ACE Music Flash Latent Audio", "model/latent/ace", listOf(length("seconds", 30.0, 0.04..600.0, 0.04), batch), LATENT, about = "An empty song of so many seconds: wire the seconds of $FLASH in.") {
             one(); listOf(SongLatent(float("seconds")))
         },
         NodeDef(
@@ -166,7 +167,11 @@ internal object ComfyClipNodes {
     private val FLASH get() = ComfyClips.FLASH_PROMPT
     private val caption get() = text("caption", multiline = true, tip = "The style: genre, instruments, tempo, key, mood, voice and the language it sings in.")
     private val lyrics get() = text("lyrics", multiline = true, tip = "The words, with [Verse] and [Chorus] between them. Empty for an instrumental.")
-    private val duration get() = float("duration", 30.0, 0.08, 600.0, 0.04, tip = "Seconds, 5 to 180 here. The song can end a little earlier.")
+    private val duration get() = length("duration", 30.0, 0.08..600.0, 0.04, tip = "Seconds, 5 to 180 here. The song can end a little earlier.")
+
+    /** ⭐ A song's length: the phone's range is what is shown, and what ComfyUI [takes] is taken. */
+    private fun length(name: String, default: Double, takes: ClosedFloatingPointRange<Double>, step: Double, tip: String? = null) =
+        In(name, "FLOAT", true, default, ComfyClips.SONG_MIN.toDouble(), ComfyClips.SONG_MAX.toDouble(), step, takes, tip = tip)
 
     private fun In.unread() = In(name, type, false, default, min, max, step, idle = true)
 
@@ -213,15 +218,36 @@ internal object ComfyClipNodes {
         Saved(ui(entry(files.save(type, prefix, ext, c.w, c.h, 0) { file(x, c).readBytes() })))
     }
 
-    private fun PlanNode.sound(type: String, prefix: String, format: String): List<Any?> {
+    /** ⭐ …and one with a sound: a file of the kind that was asked for. The canvas shows the song's clip, and its file goes to the phone's Music folder. */
+    private fun PlanNode.sound(type: String, prefix: String, format: String, quality: String = ""): List<Any?> {
         val s = any("audio") as SoundV
-        if (format == "mp3") s.film.mp3 = true
-        keeps(s.film, type, prefix, { JSONObject().put("audio", JSONArray().put(it)) }, "m4a") { x, c -> x.phone.sound(File(c.path)) }
+        val kind = SoundKind.of(format, quality)
+        onRun { x ->
+            val c = s.film.get(x)
+            val clip = File(c.path)
+            x.showClip?.let { show ->
+                show(id, c)
+                // ⚠ The song is made and shown by now: a file that cannot be written is no reason to lose it.
+                if (type == "output") try {
+                    x.phone.toMusic(clip, x.phone.sound(clip, kind, x.on), kind, x.on)
+                } catch (e: ComfyStopped) {
+                    throw e
+                } catch (e: Exception) {
+                    x.on.warn("the ${kind.ext.uppercase()} could not be written: ${e.message}")
+                }
+                return@onRun Saved(JSONObject())
+            }
+            val files = x.files ?: error("no place to save to")
+            val sound = x.phone.sound(clip, kind, x.on)
+            if (type == "output" && kind.ext == "mp3" && s.film.song) x.phone.toMusic(clip, sound, kind, x.on)
+            Saved(JSONObject().put("audio", JSONArray().put(entry(files.save(type, prefix, kind.ext, c.w, c.h, 0) { sound.readBytes() }))))
+        }
         return listOf(s)
     }
 
-    private const val AS_M4A = "Saved as M4A (AAC). In the app the song is kept in Results, and as an MP3 in the phone's Music folder when mp3 is chosen."
-    private val quality = arrayOf("V0", "128k", "320k")
+    private const val KEPT = "In the app the song's clip goes to Results and this file to the phone's Music folder. V0 is an even 256 kbit/s here."
+    private val mp3s = arrayOf("V0", "128k", "320k")
+    private val opuses = arrayOf("64k", "96k", "128k", "192k", "320k")
 
     private val videos = listOf(
         decode("VAEDecodeAudio", "VAE Decode Audio"),
@@ -271,11 +297,12 @@ internal object ComfyClipNodes {
         NodeDef(
             "SaveAudioAdvanced", "Save Audio (Advanced)", "audio",
             listOf(link("audio", "AUDIO"), text("filename_prefix", "audio/ComfyUI"),
-                In("format", "COMBO", default = "flac", options = { listOf("flac", "mp3", "opus") }, dyn = mapOf("flac" to emptyList(), "mp3" to listOf(pick("quality", *quality)), "opus" to listOf(pick("quality", "64k", "96k", "128k", "192k", "320k", default = "128k"))))),
-            listOf(out("AUDIO", "audio")), output = true, about = AS_M4A,
-        ) { sound("output", str("filename_prefix"), str("format")) },
-        NodeDef("SaveAudioMP3", "Save Audio (MP3) (DEPRECATED)", "audio", listOf(link("audio", "AUDIO"), text("filename_prefix", "audio/ComfyUI"), pick("quality", *quality)), listOf(out("AUDIO", "audio")), output = true, about = AS_M4A) { sound("output", str("filename_prefix"), "mp3") },
-        NodeDef("SaveAudio", "Save Audio (FLAC) (DEPRECATED)", "audio", listOf(link("audio", "AUDIO"), text("filename_prefix", "audio/ComfyUI")), listOf(out("AUDIO", "audio")), output = true, about = AS_M4A) { sound("output", str("filename_prefix"), "flac") },
+                In("format", "COMBO", default = "flac", options = { listOf("flac", "mp3", "opus") }, dyn = mapOf("flac" to emptyList(), "mp3" to listOf(pick("quality", *mp3s)), "opus" to listOf(pick("quality", *opuses, default = "128k"))))),
+            listOf(out("AUDIO", "audio")), output = true, about = KEPT,
+        ) { sound("output", str("filename_prefix"), str("format"), if (str("format") == "flac") "" else str("format.quality")) },
+        NodeDef("SaveAudioMP3", "Save Audio (MP3) (DEPRECATED)", "audio", listOf(link("audio", "AUDIO"), text("filename_prefix", "audio/ComfyUI"), pick("quality", *mp3s)), listOf(out("AUDIO", "audio")), output = true, about = KEPT) { sound("output", str("filename_prefix"), "mp3", str("quality")) },
+        NodeDef("SaveAudioOpus", "Save Audio (Opus) (DEPRECATED)", "audio", listOf(link("audio", "AUDIO"), text("filename_prefix", "audio/ComfyUI"), pick("quality", *opuses, default = "128k")), listOf(out("AUDIO", "audio")), output = true, about = KEPT) { sound("output", str("filename_prefix"), "opus", str("quality")) },
+        NodeDef("SaveAudio", "Save Audio (FLAC) (DEPRECATED)", "audio", listOf(link("audio", "AUDIO"), text("filename_prefix", "audio/ComfyUI")), listOf(out("AUDIO", "audio")), output = true, about = KEPT) { sound("output", str("filename_prefix"), "flac") },
         NodeDef("PreviewAudio", "Preview Audio", "audio", listOf(link("audio", "AUDIO")), listOf(out("AUDIO", "audio")), output = true) { sound("temp", "ComfyUI_temp", "flac") },
     )
 

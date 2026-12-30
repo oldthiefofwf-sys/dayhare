@@ -6,7 +6,7 @@
   <a href="https://github.com/oldthiefofwf-sys/dayhare/releases/latest"><img src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD%E5%AE%89%E8%A3%85%E5%8C%85-APK-FFCB3D?style=for-the-badge&labelColor=17304F&logo=android&logoColor=white" alt="下载安装包"></a>
   <img src="https://img.shields.io/badge/%E5%AE%89%E5%8D%93-12%2B-3E9BE6?style=for-the-badge&labelColor=17304F" alt="安卓 12 以上">
   <img src="https://img.shields.io/badge/%E9%AA%81%E9%BE%99-NPU-3E9BE6?style=for-the-badge&labelColor=17304F" alt="骁龙 NPU">
-  <a href="docs/支持的ComfyUI节点.md"><img src="https://img.shields.io/badge/ComfyUI_%E8%8A%82%E7%82%B9-158-3E9BE6?style=for-the-badge&labelColor=17304F" alt="158 个 ComfyUI 节点"></a>
+  <a href="docs/支持的ComfyUI节点.md"><img src="https://img.shields.io/badge/ComfyUI_%E8%8A%82%E7%82%B9-159-3E9BE6?style=for-the-badge&labelColor=17304F" alt="159 个 ComfyUI 节点"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/%E8%AE%B8%E5%8F%AF%E8%AF%81-CC_BY--NC_4.0-3E9BE6?style=for-the-badge&labelColor=17304F" alt="许可证 CC BY-NC 4.0"></a>
 </p>
 
@@ -49,7 +49,7 @@
   <img src="docs/images/nodes-zh.webp" width="100%" alt="手机上的 ComfyUI 流程：UNet、CLIP、VAE 分开加载，接 K采样器、VAE解码、保存图像">
 </p>
 
-- **158 个节点**，名字、端口、默认值都照 ComfyUI：UNet、CLIP、VAE 分开加载，还有 K采样器、LoRA、ControlNet、局部重绘、放大、视频和声音。
+- **159 个节点**，名字、端口、默认值都照 ComfyUI：UNet、CLIP、VAE 分开加载，还有 K采样器、LoRA、ControlNet、局部重绘、放大、视频和声音。
 - **直接打开 ComfyUI 的工作流**：保存的 `.json` 文件和带工作流的图片都行。手机上没有的节点标成红色，并写明是哪个。
 - **当成一台 ComfyUI 来调用**：`/prompt`、`/ws`、`/history`、`/view`、`/upload/image`、`/object_info` 都有，A1111 的 `/sdapi/v1/txt2img` 也能用。
 - **照着照片的构图画**：ControlNet 在 Anima 2B 上也能用（深度、姿势；Anima 2.9B 不行），SD 1.5 和 SDXL 的 Swap 模型还多一种边缘。
@@ -76,7 +76,7 @@
 
 安卓 12 以上，带 Hexagon NPU 的骁龙芯片。哪种芯片能跑哪些模型，看原版的[表格](https://abrahampaulj.github.io/nightmare-mobile/features/#what-your-phone-needs)，应用里也会按你的手机显示。
 
-**这个版本只在小米 15 上试过**，用的是 Krea 2 Turbo 和 Anima。用 ComfyUI 节点去背景也在手机上试过。视频、歌、ControlNet 和改图的 ComfyUI 节点只在电脑上测过，还没有在手机上真跑过。
+**这个版本只在小米 15 上试过**，用的是 Krea 2 Turbo 和 Anima。用 ComfyUI 节点去背景、用 ACE-Music V1 Flash 写歌也在手机上试过。视频、ControlNet 和改图的 ComfyUI 节点只在电脑上测过，还没有在手机上真跑过。
 
 ## 🚀 安装
 

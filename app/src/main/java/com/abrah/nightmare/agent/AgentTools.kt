@@ -465,7 +465,7 @@ class AgentTools(
                         if (ComfyApiForm.isPicture(v.toString())) (body.optJSONObject("input_images") ?: JSONObject().also { body.put("input_images", it) }).put(id, v.toString())
                         else if (!PickedForAgent.isMarker(v.toString())) throw ApiError(400, "\"image\" on \"$id\": place a picture with input_images (attachment:N or a result url), or ask the person to pick one on the node")
                     }
-                    t.input(k)?.type == "COMBO" -> sent.put(k, ComfyApiForm.setting(t, "\"$id\"", k, v, phone()))
+                    t.input(k)?.type == "COMBO" -> sent.put(k, ComfyApiForm.setting(t, "\"$id\"", k, v, phone()) { sent.opt(it)?.toString() ?: host.graph().byId[id]?.params?.get(it) })
                 }
             }
         }

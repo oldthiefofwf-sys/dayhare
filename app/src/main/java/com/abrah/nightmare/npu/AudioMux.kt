@@ -92,39 +92,6 @@ object AudioMux {
         }
     }
 
-    /** ⭐ The sound of [clip] on its own, as it is, in an M4A at [out]. Throws when it has none. */
-    fun soundOnly(clip: File, out: File) {
-        val audio = MediaExtractor()
-        try {
-            audio.setDataSource(clip.absolutePath)
-            val at = (0 until audio.trackCount).firstOrNull { audio.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true }
-                ?: throw IllegalStateException("${clip.name} has no sound")
-            audio.selectTrack(at)
-            val half = File(out.parentFile, out.name + ".part")
-            val muxer = MediaMuxer(half.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
-            try {
-                val a = muxer.addTrack(audio.getTrackFormat(at))
-                muxer.start()
-                val buf = ByteBuffer.allocate(1 shl 20)
-                val info = MediaCodec.BufferInfo()
-                while (true) {
-                    val len = audio.readSampleData(buf, 0)
-                    if (len < 0) break
-                    info.set(0, len, audio.sampleTime, MediaCodec.BUFFER_FLAG_KEY_FRAME)
-                    muxer.writeSampleData(a, buf, info)
-                    audio.advance()
-                }
-                muxer.stop()
-            } finally {
-                runCatching { muxer.release() }
-            }
-            out.delete()
-            check(half.renameTo(out)) { "could not write ${out.name}" }
-        } finally {
-            audio.release()
-        }
-    }
-
     /** ⭐ A soundtrack as 16-bit PCM: [samples] interleaved by channel. */
     class Pcm(val rate: Int, val channels: Int, val samples: ShortArray) {
         val seconds: Double get() = samples.size.toDouble() / channels.coerceAtLeast(1) / rate.coerceAtLeast(1)

@@ -13,7 +13,7 @@
 
 ```sh
 curl --noproxy '*' http://<手机地址>:8821/info
-# {"app":"nightmare","version":"1.6.492-dayhare.1","api":1,"comfyui":"0.50.0","busy":false}
+# {"app":"nightmare","version":"1.6.492-dayhare.2","api":1,"comfyui":"0.50.0","busy":false}
 ```
 
 `busy` 是 true 表示正在画图。回答里有 `comfyui` 这一项，就能用 ComfyUI 接口。
@@ -173,7 +173,7 @@ python send.py flow.json
 | `POST /upload/image` | 上传图片：`curl -F "image=@photo.png" -F "overwrite=true" …/upload/image`，回答里的 `name` 填进 `LoadImage` |
 | `GET /queue`、`POST /interrupt` | 看排队；停掉正在画的 |
 | `POST /queue` 加 `{"delete": ["<prompt_id>"]}` | 取消排队的 |
-| `GET /ws?clientId=…` | WebSocket，每一步的进度，事件和 ComfyUI 一样 |
+| `GET /ws?clientId=…` | WebSocket，每一步的进度，事件和 ComfyUI 一样。ACE-Music V1 Flash 写歌时数的是秒：`max` 是歌的长度，从头到尾只走一遍 |
 
 - 一次只画一张，后面的排队，最多排 50 个。
 - 任务记录留最近 100 次，应用关掉就清空。图片留最近 500 张，关掉应用也还在。
@@ -234,7 +234,7 @@ python send.py flow.json
 - **ControlNet**：SD 1.5 Swap 和 SDXL Swap 模型能用 canny、depth、openpose 三种，Anima 2B（Turbo 1.1、Turbo 1.2b）能用 depth 和 openpose（一个文件，568 MB，在“模型”页下载），Anima 2.9B（包括 Anime Coloring 2.0）不能用，一次一个，用 `ControlNetApplyAdvanced`。深度和姿势可以直接给照片，手机自己会算。Anima 上 `end_percent` 有效，作者建议 `strength` 0.8、`end_percent` 0.5；别的模型每一步都生效。
 - **视频**（要先装视频模型）：Wan 2.2 5B 用 `Wan22ImageToVideoLatent`（接 `start_image` 就是图生视频），Wan 2.2 14B 用 `WanImageToVideo`，MiniMax H3 用 `MiniMaxH3ImageToVideo`（自带声音）；后面都是 `KSampler` → `VAEDecode` → `CreateVideo` → `SaveVideo`。成品在 `outputs.<节点编号>.images` 里。
 - **动作迁移**：视频先用 `/upload/image` 传上来（字段名还是 `image`），`LoadVideo` → `GetVideoComponents` → `Wan22FunControlToVideo` 的 `control_video`。
-- **歌**（要先装 ACE-Step 1.5）：`TextEncodeAceStepAudio1.5` + `EmptyAceStep1.5LatentAudio` → `KSampler` → `VAEDecodeAudio` → `SaveAudioAdvanced`。成品在 `outputs.<节点编号>.audio` 里。
+- **歌**（要先装 ACE-Step 1.5）：`TextEncodeAceStepAudio1.5` + `EmptyAceStep1.5LatentAudio` → `KSampler` → `VAEDecodeAudio` → `SaveAudioAdvanced`，`KSampler` 用 8 步、`cfg` 1。成品在 `outputs.<节点编号>.audio` 里，格式是 `format` 里选的 flac、mp3 或 opus。
 - **歌，用 ACE-Music V1 Flash**（要先装它，只在骁龙 8 Elite、8 Elite Gen 5、8 Gen 5 上能跑）：`CheckpointLoaderSimple`（`ace_music_v1_flash`）→ `TextEncodeAceMusicFlash`（`caption` 写风格、速度、调式和用什么语言唱，`lyrics` 写歌词，`duration` 是秒数）→ `EmptyAceMusicFlashLatentAudio`（`seconds` 接上一个节点的第二个输出）→ `KSampler`（15 步，`cfg` 1，`ab3`）→ `VAEDecodeAudio` → `SaveAudioAdvanced`。`use_abc` 写 `true` 会先写谱再唱。不收 LoRA，也不收自己写的 ABC 谱。
 
 拿得到源码的话，`examples/comfyui/` 里每一种都有能直接发的工作流，`docs/支持的ComfyUI节点.md` 是全部节点的清单。

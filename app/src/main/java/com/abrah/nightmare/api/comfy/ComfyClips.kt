@@ -39,8 +39,6 @@ class FilmV(
     private var made: ClipFile? = null
     /** Whether the workflow lays the sound of [control] under it. */
     var keepsSound = false
-    /** A song asked for as an MP3. */
-    var mp3 = false
     val song: Boolean get() = frames == 0
 
     fun get(x: Exec): ClipFile = made ?: at(node) { make(x) }.also { made = it }
@@ -100,7 +98,7 @@ class ClipJob(
 /** ⭐ One song, every setting decided. */
 class SongJob(
     val song: ComfySong, val loras: List<LoraUse>, val style: String, val lyrics: String, val seconds: Int, val bpm: Int, val key: String, val language: String,
-    val planner: Boolean, val steps: Int, val seed: Int, val mp3: Boolean, /** Flash's. */ val score: Boolean = false, val sampler: String = "",
+    val planner: Boolean, val steps: Int, val seed: Int, /** Flash's. */ val score: Boolean = false, val sampler: String = "",
 )
 
 /**
@@ -309,8 +307,8 @@ internal object ComfyClips {
     const val FLASH_LATENT = "EmptyAceMusicFlashLatentAudio"
     const val FLASH_PROMPT = "TextEncodeAceMusicFlash"
     const val FLASH_SCORE = "AceMusicFlashGenerateABC"
-    private const val SONG_MIN = 5
-    private val SONG_MAX = MusicNode.LENGTHS.last().toInt()
+    internal const val SONG_MIN = 5
+    internal val SONG_MAX = MusicNode.LENGTHS.last().toInt()
 
     fun song(p: PlanNode, m: SongModelV): LatentV {
         val phone = p.planner.phone
@@ -335,7 +333,7 @@ internal object ComfyClips {
         val style = if (said.zeroed) "" else said.text
         val film = FilmV(p.id, 0, 0, 0, 0.0, true) { x ->
             x.phone.song(
-                SongJob(m.song, loras, style, words?.lyrics.orEmpty(), seconds, words?.bpm ?: 0, words?.key.orEmpty(), words?.language.orEmpty(), words?.planner ?: true, own, seed, mp3), x.on,
+                SongJob(m.song, loras, style, words?.lyrics.orEmpty(), seconds, words?.bpm ?: 0, words?.key.orEmpty(), words?.language.orEmpty(), words?.planner ?: true, own, seed), x.on,
             )
         }
         return SampledClip(film, label, decoder(phone, label, phone.songParts(PartKind.VAE), m.song.id))
@@ -373,7 +371,7 @@ internal object ComfyClips {
         // ⭐ One seed in the engine, for the tune and the sound: the same in every node it is that one, else a number that changes with any of them.
         val seed = ComfySample.seed((listOf(p.long("seed")) + more?.seeds.orEmpty()).let { s -> if (s.distinct().size == 1) s[0] else s.reduce { a, b -> a * 31 + b } })
         val film = FilmV(p.id, 0, 0, 0, 0.0, true) { x ->
-            x.phone.song(SongJob(m.song, emptyList(), style, words?.lyrics.orEmpty(), seconds, 0, "", "", true, own, seed, mp3, more?.score == true, runs), x.on)
+            x.phone.song(SongJob(m.song, emptyList(), style, words?.lyrics.orEmpty(), seconds, 0, "", "", true, own, seed, more?.score == true, runs), x.on)
         }
         return SampledClip(film, label) { vae, _ ->
             if (vae.song?.id != m.song.id) throw Unfit("the VAE ${vae.from} is not $label's", "the VAE of the CheckpointLoaderSimple that loads \"${m.song.name}\"")
@@ -408,7 +406,6 @@ internal object ComfyClips {
             linkedMapOf(
                 MusicNode.MODEL to job.song.id, MusicNode.LYRICS to job.lyrics, MusicNode.SECONDS to "${job.seconds}", MusicNode.BPM to "${job.bpm}",
                 MusicNode.KEY to job.key.ifBlank { MusicAudio.AUTO_KEY }, MusicNode.LANGUAGE to job.language, "seed" to "${job.seed}", MusicNode.PLANNER to "${job.planner}", MusicNode.STEPS to "${job.steps}",
-                MusicNode.MP3 to "${job.mp3}",
             ).also {
                 if (job.loras.isNotEmpty()) it[SdSampler.LORAS] = written(job.loras)
                 if (job.song.flash) { it[MusicNode.FLASH_SCORE] = "${job.score}"; it[MusicNode.FLASH_SAMPLER] = job.sampler }

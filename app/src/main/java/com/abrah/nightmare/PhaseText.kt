@@ -38,6 +38,12 @@ private val WHOLE = mapOf(
     // ⭐ A run's: only the ones that come with a count, because `RunLogState.stepLabel` shows no other.
     "composing" to R.string.phase_composing,
     "writing the melody" to R.string.phase_writing_melody,
+    "rendering the sound" to R.string.phase_rendering_sound,
+    "writing the song" to R.string.phase_writing_song,
+    "making the clip" to R.string.phase_making_clip,
+    "planning the song" to R.string.phase_planning_song,
+    "reading the description" to R.string.phase_reading_description,
+    "writing the score" to R.string.phase_writing_score,
     "pose" to R.string.phase_pose,
     OwnBody.DRAWING to R.string.phase_drawing_person,
     OwnBody.MEASURING to R.string.phase_measuring,

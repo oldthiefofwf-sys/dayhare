@@ -121,6 +121,8 @@ object MusicAudio {
         add("--threads"); add(threads.coerceIn(1, 4).toString())
         add("--session-option"); add("exec_plan=" + flashExecPlan(lmOnCpu))
         add("--session-option"); add("sequential_modules=true")
+        // ⭐ Its own numbers: as 16-bit it cuts a loud song flat at the ceiling ([SongFile.level]).
+        add("--out-format"); add("float32")
         add("--out"); add(out)
     }
 
@@ -405,6 +407,10 @@ object MusicAudio {
     fun decodeToWav(context: Context, uri: android.net.Uri, wav: File, stopped: () -> Boolean = { false }): Decoded? =
         intoWav(wav, stopped) { onPcm -> decodeStream({ it.setDataSource(context, uri, null) }, onPcm) }
 
+    /** …and of a [file] of the app's own. */
+    fun decodeToWav(file: File, wav: File, stopped: () -> Boolean = { false }): Decoded? =
+        intoWav(wav, stopped) { onPcm -> decodeStream({ it.setDataSource(file.absolutePath) }, onPcm) }
+
     /** ⭐ No Android in it (tested on the JVM): [decodeToWav] over any [decode], which hands on its PCM and returns the rate and channels. */
     internal fun intoWav(wav: File, stopped: () -> Boolean, decode: ((ByteArray, Int) -> Unit) -> Pair<Int, Int>): Decoded? {
         var sink: WavSink? = null
@@ -626,23 +632,34 @@ object MusicAudio {
         }
     }
 
-    /** ⭐ The MP3 into the phone's Music/Nightmare folder (MediaStore: an app cannot write there by path since Android 10). */
-    fun publishMp3(context: Context, mp3: File, displayName: String, log: (String) -> Unit) {
+    /** ⭐ Whether the phone's Music/Nightmare folder has [displayName] already, from this app. */
+    fun published(context: Context, displayName: String): Boolean = runCatching {
+        context.contentResolver.query(
+            MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, arrayOf(MediaStore.Audio.Media._ID),
+            "${MediaStore.Audio.Media.DISPLAY_NAME} = ? AND ${MediaStore.Audio.Media.RELATIVE_PATH} = ?", arrayOf(displayName, "Music/Nightmare/"), null,
+        )?.use { it.count > 0 }
+    }.getOrNull() == true
+
+    private val MUSIC_MIMES = mapOf("mp3" to "audio/mpeg", "flac" to "audio/flac", "opus" to "audio/ogg")
+
+    /** ⭐ A song (MP3, FLAC or Opus) into the phone's Music/Nightmare folder (MediaStore: an app cannot write there by path since Android 10). */
+    fun publish(context: Context, song: File, displayName: String, log: (String) -> Unit) {
+        val kind = displayName.substringAfterLast('.')
         val values = ContentValues().apply {
             put(MediaStore.Audio.Media.DISPLAY_NAME, displayName)
-            put(MediaStore.Audio.Media.MIME_TYPE, "audio/mpeg")
+            put(MediaStore.Audio.Media.MIME_TYPE, MUSIC_MIMES[kind] ?: "audio/*")
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 put(MediaStore.Audio.Media.RELATIVE_PATH, "Music/Nightmare")
                 put(MediaStore.Audio.Media.IS_PENDING, 1)
             }
         }
         val resolver = context.contentResolver
-        val uri = resolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values) ?: error("MediaStore refused the MP3")
+        val uri = resolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values) ?: error("MediaStore refused the song")
         // ⚠ A failed copy deletes its pending row (as ImageSaver.insert does): it is hidden from every player, for days.
         try {
             resolver.openOutputStream(uri).use { os ->
                 checkNotNull(os) { "could not open $uri" }
-                mp3.inputStream().use { it.copyTo(os) }
+                song.inputStream().use { it.copyTo(os) }
             }
         } catch (e: Throwable) {
             runCatching { resolver.delete(uri, null, null) }
@@ -653,6 +670,6 @@ object MusicAudio {
             values.put(MediaStore.Audio.Media.IS_PENDING, 0)
             resolver.update(uri, values, null, null)
         }
-        log("MP3 saved, ${mp3.length() / 1024} KB -> Music/Nightmare/$displayName")
+        log("${kind.uppercase()} saved, ${song.length() / 1024} KB -> Music/Nightmare/$displayName")
     }
 }

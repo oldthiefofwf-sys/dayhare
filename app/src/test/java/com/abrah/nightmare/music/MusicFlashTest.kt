@@ -90,6 +90,7 @@ class MusicFlashTest {
             "exec_plan=" + MusicAudio.flashExecPlan(lmOnCpu = true) in MusicAudio.flashArgs(base, "m", "o", 4, lmOnCpu = true),
         )
         assertEquals("/o/song.wav", after("--out"))
+        assertEquals("as 16-bit the engine cuts a loud song flat", "float32", after("--out-format"))
         val options = a.indices.filter { a[it] == "--request-option" }.map { a[it + 1] }
         assertEquals(listOf("duration_sec=10", "num_inference_steps=15"), options)
         val sung = MusicAudio.flashArgs(base.copy(lyrics = "[Verse]\nla la"), "m", "o", 4)

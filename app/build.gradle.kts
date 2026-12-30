@@ -65,8 +65,8 @@ android {
         // a minor bump per push, which is what the rule exists to stop. The
         // minor moves only when a release is called a release. âš  versionCode
         // stays a plain incrementing integer; Android requires that.
-        versionCode = 820
-        versionName = "1.6.492-dayhare.1"
+        versionCode = 821
+        versionName = "1.6.492-dayhare.2"
         // ⭐ Which build the logs name ([com.abrah.nightmare.ErrorReport.storeName]). ⚠ The other build flavour sets its own over this one.
         buildConfigField("boolean", "PLAY", "false")
         // The Local API's port (ApiSettings.PORT). The official app has 8820; the debug build below has one of its own.

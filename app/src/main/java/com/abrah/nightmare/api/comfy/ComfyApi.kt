@@ -228,6 +228,6 @@ class ComfyApi(private val phone: ComfyPhone, private val files: ComfyFiles, bus
         const val COMFY = "0.50.0"
         val ROOTS = setOf("prompt", "queue", "history", "interrupt", "free", "view", "upload", "object_info", "system_stats", "features", "embeddings", "extensions", "ws")
         private val MIME = mapOf("png" to "image/png", "jpg" to "image/jpeg", "jpeg" to "image/jpeg", "webp" to "image/webp", "gif" to "image/gif",
-            "mp4" to "video/mp4", "m4v" to "video/mp4", "mov" to "video/quicktime", "webm" to "video/webm", "mkv" to "video/x-matroska", "m4a" to "audio/mp4")
+            "mp4" to "video/mp4", "m4v" to "video/mp4", "mov" to "video/quicktime", "webm" to "video/webm", "mkv" to "video/x-matroska", "m4a" to "audio/mp4", "flac" to "audio/flac", "mp3" to "audio/mpeg", "opus" to "audio/ogg")
     }
 }

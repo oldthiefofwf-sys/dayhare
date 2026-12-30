@@ -7,6 +7,7 @@ import com.abrah.nightmare.ModelFeatures
 import com.abrah.nightmare.ModelSpec
 import com.abrah.nightmare.Res
 import com.abrah.nightmare.api.MiniHttp
+import com.abrah.nightmare.music.SoundKind
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -48,7 +49,18 @@ class FakePhone(
     override fun song(job: SongJob, on: RenderEvents): ClipFile { sung += job; return ClipFile(made("song"), 1280, 720, 1, 1.0, true) }
     /** ⭐ `dance_480x832_72.mp4`: a video of that size and length, 24 a second, with sound. */
     override fun film(file: File): ClipFile? = Regex("_(\\d+)x(\\d+)_(\\d+)\\.mp4$").find(file.name)?.destructured?.let { (w, h, n) -> ClipFile(file.path, w.toInt(), h.toInt(), n.toInt(), 24.0, true) }
-    override fun sound(file: File): File = file
+    /** Every sound file it was asked for, and those that went to the Music folder. */
+    val sounds = java.util.Collections.synchronizedList(ArrayList<SoundKind>())
+    var failSound: String? = null
+    /** Tells of a phase without a count first, as the app's own nodes do. */
+    var uncounted = false
+    val music = java.util.Collections.synchronizedList(ArrayList<String>())
+    override fun sound(clip: File, kind: SoundKind, on: RenderEvents): File {
+        failSound?.let { throw java.io.IOException(it) }
+        sounds += kind
+        return File.createTempFile("sound", "." + kind.ext).apply { deleteOnExit(); writeText("${kind.ext} ${kind.kbps}") }
+    }
+    override fun toMusic(clip: File, sound: File, kind: SoundKind, on: RenderEvents) { music += kind.ext }
     override fun sizes(spec: ModelSpec): List<Res> = when (spec.family) {
         Family.SD15 -> listOf(Res(512, 512), Res(512, 768), Res(768, 512), Res(768, 768))
         else -> listOf(spec.native)
@@ -115,6 +127,7 @@ class FakePhone(
     override fun render(job: RenderJob, on: RenderEvents): Pix {
         jobs += job
         stopNow.set(false)
+        if (uncounted) on.progress(0, 0)
         for (s in 1..job.steps) {
             if (stepMs > 0) Thread.sleep(stepMs)
             if (stopNow.get() || on.stopped) throw ComfyStopped()

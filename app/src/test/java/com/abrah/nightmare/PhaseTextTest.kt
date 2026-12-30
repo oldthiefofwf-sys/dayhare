@@ -68,9 +68,12 @@ class PhaseTextTest {
     @Test
     fun aRunsPhaseIsSaidInTheAppsLanguage() {
         val counted = Regex("Ops\\.Progress\\((?!0, 0)[^\"]*?phase = \"([^\"]+)\"")
+        // ⭐ A song by Flash is one count from its first note to its clip (`FlashProgress`), so whatever it is at is shown with it.
+        val music = File(main, "music/MusicNode.kt").readLines().filter { " -> tell(" in it }.flatMap { l -> Regex("\"([^\"]+)\"").findAll(l).map { it.groupValues[1] } } + "making the clip"
+        assertTrue("$music", music.size >= 9)
         val said = main.walk().filter { it.extension == "kt" }.flatMap { f -> f.readLines().flatMap { l -> counted.findAll(l).map { it.groupValues[1] } } }.toSet() +
-            com.abrah.nightmare.npu.WanFun.Mode.entries.map { it.id.replace('_', ' ') } + OwnBody.DRAWING + OwnBody.MEASURING
-        assertEquals(setOf("composing", "writing the melody", "pose", "as is", "drawing the person", "measuring"), said)
+            music + com.abrah.nightmare.npu.WanFun.Mode.entries.map { it.id.replace('_', ' ') } + OwnBody.DRAWING + OwnBody.MEASURING
+        assertEquals(setOf("composing", "writing the melody", "planning the song", "reading the description", "writing the score", "rendering the sound", "writing the song", "making the clip", "pose", "as is", "drawing the person", "measuring"), said)
         for (p in said) {
             val log = RunLogState(step = 12 to 49, phase = p, startedAtMs = 1L)
             assertEquals("12/49 · $p", log.stepLabel(speaking("en")))

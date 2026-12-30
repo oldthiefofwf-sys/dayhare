@@ -163,6 +163,8 @@ class ComfyQueue(
             override fun warn(text: String) { warnings += text }
             override fun progress(step: Int, total: Int) {
                 val n = at ?: return
+                // ⚠ A phase without a count: as "0 of 0" it emptied a client's bar.
+                if (total <= 0) return
                 event("progress", JSONObject().put("value", step).put("max", total).put("node", n.id))
                 progress(n.id, step, total, "running")
             }
